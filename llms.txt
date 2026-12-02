@@ -37,6 +37,7 @@
 
 ## Key Documentation
 - [README.md](README.md) — Project overview
+- [Spend Mandate Spec](docs/SPEND-MANDATE-SPEC.md) — authority layer: owner→agent limits, offline verification, on-chain settlement
 - [Security Policy](SECURITY.md) — Security disclosure and practices
 - [Phase 2 Audit Scope](docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md) — External audit spec (in flight)
 - [Agent Keys](packages/agent-keys/README.md) — Security core guide
