@@ -194,3 +194,28 @@ payments on Base.
 > 链上 Executed；INV-005/007 类型化拒绝验证）。全部 grant 材料的
 > live-product 证据从「repo 内 E2E」升级为「链上可验证 tx」。
 > 诚实修正：npm published 包数 9→8（guardrail 三包 in-repo 待发布）。
+
+> **证据修正（2026-12）**：上一条"真实结算全链路 PASS"的表述不准确。
+> 复核当时的合约代码：`executeFromAgent` 只做校验并 `emit Executed`，
+> **没有任何代币转账**。"发出 Executed 事件"不等于"资金移动"。该表述在
+> 本文件中更正，对外材料不得再引用。
+>
+> 真正的结算腿于 2026-12 补齐，证据：
+> - 合约 `0xAcD182Dd5E1fb64f22C4d4B9142A691D9fd26Fc3`（Base Sepolia）
+> - 2 笔 `status=1` 的真实转账，余额 950,000 / 50,000
+> - 5 笔 `status=0` 的拒绝（超单笔 / 超日累计 / 篡改金额 / 重放 / 暂停）
+> - 合约测试 49（含 fuzz），npm 测试 697
+
+## 审计资金（Lot B）
+
+外部询价材料已就绪：[`docs/audit/AUDIT-SOW-EXTERNAL.md`](../audit/AUDIT-SOW-EXTERNAL.md)。
+按 **Lot A（密钥托管 2,700 行）/ Lot B（结算+离线授权 1,200 行）** 分别报价。
+
+| 动作 | 执行者 | 依赖 | 状态 |
+|---|---|---|---|
+| 向 3 家审计方询价（SoW 直发） | 人类（邮箱/实体） | 法律主体与 `security@` 地址 | 待人类补 2 项信息 |
+| Base Builder Grants 增加「审计预算」条目 | 人类提交 | 引用 SoW §1 规模 | 材料就绪 |
+| 静态分析 + 残余风险清单 | agent | — | 进行中 |
+
+> 询价前应说明：自审已完成（49 forge / 697 npm / INV-010..012 攻击矩阵）。
+> 目的是压缩范围，不是替代审计。
