@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import { Test } from "forge-std/Test.sol";
 import { SmartAccount } from "../src/SmartAccount.sol";
 import { MockERC20 } from "./mocks/MockERC20.sol";
+import { NoReturnERC20, FalseReturnERC20 } from "./mocks/NonStandardERC20.sol";
 
 /**
  * @title SettlementTest — the USDC `transfer` leg
@@ -84,6 +85,19 @@ contract SettlementTest is Test {
         bytes32 digest = acct.hashIntent(i);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(FIXED_PRIVKEY, digest);
         return abi.encodePacked(r, s, v);
+    }
+
+    /// Register a second session bound to an arbitrary settlement token.
+    function _bindSession(bytes32 sid, address tk) internal {
+        string memory tkStr = vm.toString(tk);
+        vm.startPrank(OWNER);
+        acct.registerSession(
+            sid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 1000, 5000,
+            _arr("ethereum"), _arr("USDC"), _arr(tkStr), _arr("transfer"),
+            _arr(vm.toString(RECIPIENT))
+        );
+        acct.enableSettlement(sid, tk);
+        vm.stopPrank();
     }
 
     // ── tests ─────────────────────────────────────────────────────────────
@@ -187,5 +201,43 @@ contract SettlementTest is Test {
             abi.encodeWithSelector(SmartAccount.NotOwner.selector, address(0xBEEF))
         );
         acct.enableSettlement(SESSION_ID, address(token));
+    }
+
+    /// USDT-style tokens return no value; a bool-returning call site would
+    /// revert on the empty return data. Settlement must still complete.
+    function test_settlement_accepts_nonreturning_token() public {
+        NoReturnERC20 usdtLike = new NoReturnERC20();
+        usdtLike.mint(address(acct), 5000);
+
+        bytes32 sid = 0x0101010101010101010101010101010101010101010101010101010101010101;
+        _bindSession(sid, address(usdtLike));
+
+        SmartAccount.IntentFields memory i = _intent(vm.toString(RECIPIENT), 100, 1);
+        i.sessionId = sid;
+        i.contractAddr = vm.toString(address(usdtLike));
+        acct.executeFromAgent(i, _sign(i));
+
+        assertEq(usdtLike.balanceOf(RECIPIENT), 100, "recipient received");
+        assertEq(usdtLike.balanceOf(address(acct)), 4900, "account debited");
+    }
+
+    /// A token that reports failure through `return false` must revert the
+    /// whole call — never emit `Executed` for a transfer that did not happen.
+    function test_settlement_reverts_when_token_returns_false() public {
+        FalseReturnERC20 bad = new FalseReturnERC20();
+        bad.mint(address(acct), 5000);
+
+        bytes32 sid = 0x0202020202020202020202020202020202020202020202020202020202020202;
+        _bindSession(sid, address(bad));
+
+        SmartAccount.IntentFields memory i = _intent(vm.toString(RECIPIENT), 100, 1);
+        i.sessionId = sid;
+        i.contractAddr = vm.toString(address(bad));
+        bytes memory sig = _sign(i);
+
+        vm.expectRevert(SmartAccount.TransferFailed.selector);
+        acct.executeFromAgent(i, sig);
+
+        assertEq(bad.balanceOf(RECIPIENT), 0, "no funds moved");
     }
 }
