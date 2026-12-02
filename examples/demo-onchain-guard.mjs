@@ -221,6 +221,21 @@ async function main() {
   // passing payment actually moves tokens (not just emits an event).
   if (tokenIface) {
     await send(ownerWallet, tokenAddr, tokenIface.encodeFunctionData('mint', [acctAddr, USDC(1)]), 200000);
+  } else {
+    // External token (real USDC): nobody can mint it — move real balance in.
+    const have = balanceOf(ownerAddr);
+    if (have < USDC(1)) {
+      throw new Error(
+        `owner ${ownerAddr} holds ${fmt(have)} USDC, needs ${fmt(USDC(1))}. ` +
+        `Fund it (faucet.circle.com → Base Sepolia → USDC) and re-run.`
+      );
+    }
+    const TRANSFER_SELECTOR = '0xa9059cbb';
+    const data =
+      TRANSFER_SELECTOR +
+      acctAddr.slice(2).toLowerCase().padStart(64, '0') +
+      USDC(1).toString(16).padStart(64, '0');
+    await send(ownerWallet, tokenAddr, data, 120000);
   }
   await send(ownerWallet, acctAddr, iface.encodeFunctionData('enableSettlement', [sessionId, tokenAddr]), 200000);
 
