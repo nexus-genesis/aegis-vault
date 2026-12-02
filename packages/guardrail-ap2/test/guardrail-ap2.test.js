@@ -166,3 +166,57 @@ test('mandatePayloadHash excludes only the cosignature, keeps other aegis bindin
   const doctored = { ...mandate, aegis: { ...aegisRest, decision: 'deny' } };
   assert.notEqual(mandatePayloadHash(doctored), cosignature.payload_hash);
 });
+
+// ─── Spend Mandate binding (authority layer, spec §2) ────────────────────
+
+const MANDATE_DIGEST = '0x' + 'ab'.repeat(32);
+
+test('binds the owner-issued mandate digest when supplied', async () => {
+  const builder = createAp2MandateBuilder({ sign, verify });
+  const mandate = await builder.toPaymentMandate(ALLOW_SNAPSHOT, { mandateDigest: MANDATE_DIGEST });
+  assert.equal(mandate.aegis.mandate_digest, MANDATE_DIGEST);
+  assert.equal(mandate.aegis.binding_version, AEGIS_AP2_BINDING_VERSION);
+});
+
+test('omitting the mandate digest keeps the payload shape unchanged (backward compatible)', async () => {
+  const builder = createAp2MandateBuilder({ sign, verify });
+  const mandate = await builder.toPaymentMandate(ALLOW_SNAPSHOT, {});
+  assert.equal('mandate_digest' in mandate.aegis, false);
+});
+
+test('[HIGH] verifyCosignature enforces the mandate digest when the caller presents one', async () => {
+  const builder = createAp2MandateBuilder({ sign, verify });
+  const mandate = await builder.toPaymentMandate(ALLOW_SNAPSHOT, { mandateDigest: MANDATE_DIGEST });
+
+  const matching = await builder.verifyCosignature(mandate, {
+    snapshot: ALLOW_SNAPSHOT,
+    mandateDigest: MANDATE_DIGEST
+  });
+  assert.equal(matching.ok, true, matching.errors.join('; '));
+
+  const otherAuthority = await builder.verifyCosignature(mandate, {
+    snapshot: ALLOW_SNAPSHOT,
+    mandateDigest: '0x' + 'cd'.repeat(32)
+  });
+  assert.equal(otherAuthority.ok, false);
+  assert.match(otherAuthority.errors.join('; '), /different authority/);
+});
+
+test('[HIGH] a mandate with no authority binding cannot satisfy a caller that requires one', async () => {
+  const builder = createAp2MandateBuilder({ sign, verify });
+  const unbound = await builder.toPaymentMandate(ALLOW_SNAPSHOT, {});
+  const result = await builder.verifyCosignature(unbound, {
+    snapshot: ALLOW_SNAPSHOT,
+    mandateDigest: MANDATE_DIGEST
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.join('; '), /does not prove the authority/);
+});
+
+test('rejects a malformed mandate digest instead of binding it', async () => {
+  const builder = createAp2MandateBuilder({ sign, verify });
+  await assert.rejects(
+    () => builder.toPaymentMandate(ALLOW_SNAPSHOT, { mandateDigest: '0xAB' }),
+    /64 lowercase hex/
+  );
+});

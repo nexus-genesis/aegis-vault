@@ -37,10 +37,23 @@ if (decision === 'allow') {
 const { ok, errors } = await builder.verifyCosignature(mandate, { snapshot });
 ```
 
+## Spend Mandate 绑定（可选）
+
+`toPaymentMandate(snapshot, { mandateDigest })` 会把 owner 签发的 Spend Mandate
+摘要写入 `aegis.mandate_digest`，使其同时进入 `payload_hash` 与联签。这样证据
+证明的是"**该决策在哪份授权下作出**"，而不只是"护栏签过这个快照"。
+
+- 不提供 `mandateDigest` → 输出与旧版本字节一致，**已联签的 mandate 继续可验**。
+- 验证方要求授权绑定时传 `verifyCosignature(m, { snapshot, mandateDigest })`：
+  证据未绑定（`does not prove the authority`）或绑定到别的授权
+  （`different authority`）→ 拒绝。
+- 完整集成流程见 [`docs/AP2-INTEROP.md`](../../docs/AP2-INTEROP.md)。
+
 ## 不变量（测试锁定）
 
 - 只有 `decision: 'allow'` 且已签名、未过期的快照能进入 mandate（fail-closed）
 - payload 或 snapshot 任一被篡改 → `verifyCosignature` 拒绝
+- 提供 `mandateDigest` 时，改它即改变 payload 哈希 → 联签失效；验证方要求而未绑定 → 拒绝
 - 无 verify 回调的构建器只能做结构检查，**永远不会**给出 ok:true
 
 ## 诚实边界

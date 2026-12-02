@@ -78,7 +78,7 @@ const SERIALIZERS = {
         total: String(ctx.total ?? snapshot.amount)
       },
       merchant_origin: ctx.merchantOrigin ?? null,
-      aegis: aegisBinding(snapshot)
+      aegis: aegisBinding(snapshot, ctx)
     }),
     payment: (snapshot, ctx) => ({
       payment_mandate: {
@@ -93,13 +93,13 @@ const SERIALIZERS = {
         merchant_origin: ctx.merchantOrigin ?? null,
         fraud_signals: ctx.fraudSignals ?? null
       },
-      aegis: aegisBinding(snapshot)
+      aegis: aegisBinding(snapshot, ctx)
     })
   }
 };
 
-function aegisBinding(snapshot) {
-  return {
+function aegisBinding(snapshot, ctx) {
+  const binding = {
     binding_version: AEGIS_AP2_BINDING_VERSION,
     guardrail: 'aegis-vault',
     decision: snapshot.decision,
@@ -107,6 +107,18 @@ function aegisBinding(snapshot) {
     snapshot_hash: snapshotHash(snapshot),
     snapshot_expires_at: snapshot.expiresAt ?? null
   };
+  // Optional: bind the owner-issued Spend Mandate this decision was taken
+  // under (docs/SPEND-MANDATE-SPEC.md §2). Without it, a mandate proves "the
+  // guardrail allowed this" but not "the guardrail was itself authorized".
+  // Omitted entirely when absent, so existing payloads stay byte-identical
+  // and previously co-signed mandates keep verifying.
+  if (ctx?.mandateDigest !== undefined) {
+    if (typeof ctx.mandateDigest !== 'string' || !/^0x[0-9a-f]{64}$/.test(ctx.mandateDigest)) {
+      throw new TypeError('ctx.mandateDigest must be 0x + 64 lowercase hex');
+    }
+    binding.mandate_digest = ctx.mandateDigest;
+  }
+  return binding;
 }
 
 export function registerAp2Serializer(version, impl) {
@@ -160,11 +172,11 @@ export function createAp2MandateBuilder({ sign, verify, specVersion = 'ap2-v0.2'
     const mandate = serializer[kind](snapshot, ctx ?? {});
     // The binding layer is serializer-independent: custom serializers map
     // AP2 fields, aegis always injects its own binding + cosignature.
-    mandate.aegis = mandate.aegis ?? aegisBinding(snapshot);
+    mandate.aegis = mandate.aegis ?? aegisBinding(snapshot, ctx);
     mandate.aegis.cosignature = {
       // preimage covers both artifacts so neither can be swapped independently
       payload_hash: mandatePayloadHash(mandate),
-      snapshot_hash: aegisBinding(snapshot).snapshot_hash,
+      snapshot_hash: aegisBinding(snapshot, ctx).snapshot_hash,
       signed_at: Date.now()
     };
     const preimage = canonicalize(mandate.aegis.cosignature);
@@ -190,6 +202,8 @@ export function createAp2MandateBuilder({ sign, verify, specVersion = 'ap2-v0.2'
    * @param {object} expected
    * @param {object} expected.snapshot the authorization snapshot the mandate
    *   claims to be bound to
+   * @param {string} [expected.mandateDigest] Spend Mandate digest this decision
+   *   must have been taken under; checked only when provided
    * @returns {Promise<{ok:boolean, errors:string[]}>}
    */
   async function verifyCosignature(mandate, expected = {}) {
@@ -214,6 +228,17 @@ export function createAp2MandateBuilder({ sign, verify, specVersion = 'ap2-v0.2'
       }
       if (snap.expiresAt != null && Number(snap.expiresAt) <= Date.now()) {
         errors.push('snapshot expired');
+      }
+    }
+    // Optional: the caller presents the Spend Mandate it believes authorized
+    // this decision. Requiring the binding here is what turns "the guardrail
+    // allowed it" into "the guardrail was itself authorized to allow it".
+    if (expected.mandateDigest !== undefined) {
+      const bound = aegis?.mandate_digest;
+      if (!bound) {
+        errors.push('no mandate digest bound — evidence does not prove the authority behind the decision');
+      } else if (bound !== expected.mandateDigest) {
+        errors.push('mandate digest mismatch — decision was taken under a different authority');
       }
     }
     if (typeof verify === 'function' && errors.length === 0) {
