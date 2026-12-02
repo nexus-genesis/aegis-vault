@@ -92,6 +92,11 @@ contract SmartAccount {
     uint256 public accountWindowStart;
 
     mapping(bytes32 => Session) public sessions;
+    // Settlement: when set for a session, executeFromAgent actually moves
+    // `amount` of this ERC-20 from this account to the intent's recipient.
+    // Unset (address(0)) = validate-only, the original behaviour.
+    mapping(bytes32 => address) public settlementToken;
+    uint256 private _reentrancyLock = 1;
     // Not public: a struct with dynamic arrays cannot be a public mapping value.
     mapping(bytes32 => Whitelist) internal whitelists;
     mapping(bytes32 => uint256) public sessionLastNonce;
@@ -127,6 +132,10 @@ contract SmartAccount {
     error SessionExists(bytes32 sessionId);
     error InvalidSession();
     error NoAccountCeiling();
+    error InvalidRecipient();
+    error TransferFailed();
+    error Reentrant();
+    error SettlementTokenZero();
 
     // ── Constructor ───────────────────────────────────────────────────────
     constructor(address _owner, address _emergencyKey, uint256 _accountMaxDaily) {
@@ -154,6 +163,12 @@ contract SmartAccount {
     modifier notFrozen() {
         if (frozen) revert AccountFrozen();
         _;
+    }
+    modifier nonReentrant() {
+        if (_reentrancyLock != 1) revert Reentrant();
+        _reentrancyLock = 2;
+        _;
+        _reentrancyLock = 1;
     }
 
     // ── ADMIN / SESSION MANAGEMENT ────────────────────────────────────────
@@ -206,6 +221,19 @@ contract SmartAccount {
         emit SessionRevoked(sessionId);
     }
 
+    /**
+     * Bind a settlement token to a session (owner only). Once bound, every
+     * successful executeFromAgent for that session moves `amount` of this
+     * ERC-20 from this account to the intent's recipient. Sessions without a
+     * bound token keep the original validate-only behaviour, so policy-only
+     * sessions and existing deployments are unaffected.
+     */
+    function enableSettlement(bytes32 sessionId, address token) external onlyOwner notFrozen {
+        if (sessions[sessionId].agentEvmAddress == address(0)) revert NotRegistered(sessionId);
+        if (token == address(0)) revert SettlementTokenZero();
+        settlementToken[sessionId] = token;
+    }
+
     // ── EMERGENCY (brake-only, INV-006) ──────────────────────────────────
     function pause() external onlyEmergency { paused = true; emit Paused(msg.sender); }
     function freeze() external onlyEmergency { frozen = true; emit Frozen(msg.sender); }
@@ -239,7 +267,7 @@ contract SmartAccount {
     function executeFromAgent(
         IntentFields calldata intent,
         bytes calldata signature // 65 bytes: r(32) || s(32) || v(1)
-    ) external notPaused notFrozen returns (bytes32 txId) {
+    ) external notPaused notFrozen nonReentrant returns (bytes32 txId) {
         // 1. Session lookup + validity (INV-003)
         Session storage s = sessions[intent.sessionId];
         if (s.agentEvmAddress == address(0)) revert NotRegistered(intent.sessionId);
@@ -295,8 +323,17 @@ contract SmartAccount {
         if (s.maxDaily > 0 && spent + amount > s.maxDaily) revert AmountExceedsDaily(s.maxDaily);
         sessionSpentThisWindow[intent.sessionId] = spent + amount;
 
-        // 7. Commit (this is where the "transfer" would happen in a full port)
+        // 7. Settlement — the only place value actually leaves the account.
+        //    If a settlement token is bound to this session, move `amount` to
+        //    the recipient now. Every check above has already passed against
+        //    the fields that were signed, so the amount here is the signed one.
         txId = keccak256(abi.encodePacked(intent.sessionId, intent.nonce));
+        address token = settlementToken[intent.sessionId];
+        if (token != address(0)) {
+            address to = _parseAddress(intent.recipient);
+            if (to == address(0)) revert InvalidRecipient();
+            _safeTransfer(token, to, amount);
+        }
         emit Executed(intent.sessionId, txId, amount);
     }
 
@@ -385,8 +422,43 @@ contract SmartAccount {
             || DenyList.isAllowanceSurface(keccak256(DenyList.normalize(method)));
     }
 
-    function _toHashed(string[] calldata arr) internal pure returns (bytes32[] memory) {
-        bytes32[] memory out = new bytes32[](arr.length);
+    /**
+     * ERC-20 transfer that tolerates both standard (returns bool) and
+     * non-standard (returns nothing / reverts) tokens. Reverts on failure so a
+     * settlement that cannot complete never looks like a successful execution.
+     */
+    function _safeTransfer(address token, address to, uint256 amount) internal {
+        (bool ok, bytes memory ret) =
+            token.call(abi.encodeWithSelector(0xa9059cbb, to, amount)); // transfer(address,uint256)
+        if (!ok || (ret.length != 0 && !abi.decode(ret, (bool)))) revert TransferFailed();
+    }
+
+    /**
+     * Parse a "0x"-prefixed 40-hex-digit address string. Returns address(0) on
+     * anything malformed, which the caller treats as an invalid recipient
+     * (fail-closed) rather than silently transferring to the zero address.
+     */
+    function _parseAddress(string memory s) internal pure returns (address) {
+        bytes memory b = bytes(s);
+        if (b.length != 42) return address(0);
+        if (b[0] != 0x30 || (b[1] != 0x78 && b[1] != 0x58)) return address(0); // "0x" / "0X"
+        uint160 out;
+        for (uint256 i = 2; i < 42; i++) {
+            uint8 v = _hexVal(uint8(b[i]));
+            if (v == 0xff) return address(0);
+            out = out * 16 + v;
+        }
+        return address(out);
+    }
+
+    function _hexVal(uint8 c) internal pure returns (uint8) {
+        if (c >= 0x30 && c <= 0x39) return c - 0x30; // 0-9
+        if (c >= 0x61 && c <= 0x66) return c - 0x57; // a-f
+        if (c >= 0x41 && c <= 0x46) return c - 0x37; // A-F
+        return 0xff; // invalid
+    }
+
+    function _toHashed(string[] calldata arr) internal pure returns (bytes32[] memory) {        bytes32[] memory out = new bytes32[](arr.length);
         for (uint256 i = 0; i < arr.length; i++) out[i] = keccak256(bytes(arr[i]));
         return out;
     }
