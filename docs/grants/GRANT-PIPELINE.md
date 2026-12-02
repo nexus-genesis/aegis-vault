@@ -219,3 +219,11 @@ payments on Base.
 
 > 询价前应说明：自审已完成（49 forge / 697 npm / INV-010..012 攻击矩阵）。
 > 目的是压缩范围，不是替代审计。
+
+> **范围决定（2026-12）**：审计**只买 Lot B**，Lot A（密钥托管 2,700 行）推迟到
+> 第一个企业客户出现时再买。理由：Lot B 是新增的、动资金的、也是集成方第一个
+> 会问的；Lot A 已被 Phase 2 范围内的自审覆盖，边际价值低于价格。
+>
+> 审计之前先跑一轮
+> [`AGENT-REVIEW-PROGRAM.md`](../outreach/AGENT-REVIEW-PROGRAM.md)
+> （14 天窗口）。它的结果用于**压缩报价范围**，不得对外表述为 completed audit。
