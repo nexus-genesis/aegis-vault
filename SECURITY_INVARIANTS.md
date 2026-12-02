@@ -37,6 +37,9 @@
 | INV-007 | 最大可能损失必须可量化且有硬边界 | Implemented（链上硬限额层，P0-5） | chain-eth Smart Account |
 | INV-008 | 关键行为必须可审计、可撤销、可恢复 | Implemented | agent-keys / mcp-server / Policy Engine / Relayer |
 | INV-009 | Agent↔Agent / Agent↔服务 消息传输必须认证 | Implemented（显式开启，fail-closed） | agent-sdk message-security / transport-security |
+| INV-010 | 结算只能在已授权额度内发生，失败不得留下部分效果 | Implemented（链上强制） | chain-eth Smart Account |
+| INV-011 | 离线授权凭证的字节编码必须唯一，签名不得跨域重放 | Implemented | guardrail-mandate |
+| INV-012 | 支付证据必须能绑定到产生该决策的授权，而不只是绑定快照 | Implemented（显式要求，fail-closed） | guardrail-ap2 |
 
 ---
 
@@ -246,9 +249,72 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 
 ---
 
+### INV-010 — Settlement Stays Inside the Granted Limits
+
+> **MUST**：`executeFromAgent` 必须在会话存在性、限额、签名、nonce、白名单全部校验通过之后，才执行实际代币转账；转账一旦失败（余额不足、代币返回 `false`、解析失败）必须整体 revert，不得留下部分余额变化或 `Executed` 事件。
+>
+> **MUST NOT**：未绑定结算代币的会话发生任何资金移动；owner 之外的地址开启结算；先转账再校验。
+
+- 对应：`docs/SPEND-MANDATE-SPEC.md` §8.3；INV-007 的资金落点（限额从"账面数字"变为"真实流出上限"）。
+- 状态：**Implemented**。
+  - `settlementToken[sessionId]` 默认 `address(0)`：未显式开启的会话保持"只校验不转账"，老调用方与旧测试不受影响。
+  - `enableSettlement` 仅 owner 可调用；绑定后不可被 agent 更改。
+  - `_safeTransfer` 用低级 `call`，同时兼容返回 `bool` 与不返回值（USDT 型）两类 ERC-20；`ret.length != 0 && !abi.decode(ret,(bool))` 判为失败。
+  - `_parseAddress` 对 `recipient` 做解析，失败 `InvalidRecipient` —— 绝不把畸形字符串落成 `address(0)` 转给黑洞。
+  - `nonReentrant`：恶意代币在 `transfer` 中回调也不能重入 `executeFromAgent`。
+- 攻击路径测试矩阵（`contracts/solidity/test/Settlement.t.sol`）：
+  - 超单笔 / 超日累计 / 篡改金额 / 重放 nonce / 暂停后支付 → 拒绝且双方余额不变。
+  - 账户余额不足 → `TransferFailed` 整体 revert，无部分结算。
+  - `recipient` 不可解析 → `InvalidRecipient`。
+  - 非 owner 调 `enableSettlement` → `NotOwner`。
+  - USDT 型（无返回值）代币 → 正常结算并记账。
+  - 返回 `false` 的代币 → `TransferFailed`，不产生 `Executed`。
+  - 未绑定结算代币 → 只校验、零资金移动。
+
+---
+
+### INV-011 — Canonical Authority Encoding
+
+> **MUST**：mandate 的签名前像必须是唯一确定的字节串——固定字段序、无空白、小写 hex、整数不带前导零/指数、限额字段用十进制字符串；验证方必须重新序列化并**逐字节**比对，不一致即拒。摘要必须包含域分隔串 `NEXUSGENESIS_SPEND_MANDATE_V1`。
+>
+> **MUST NOT**：把大小写混合（EIP-55 校验和）、重复键、未知键、转义非 ASCII、尾随换行当作合法输入；接受 high-`s` 签名。
+
+- 对应：`docs/SPEND-MANDATE-SPEC.md` §5–§6、§8.1；INV-002 的链下对偶（链上禁止盲签，链下禁止模糊编码）。
+- 状态：**Implemented**（`packages/guardrail-mandate`）。
+  - 单一校验点：`canonicalizeMandate` 产出规范字节，`verifyMandate` 拿它与输入逐字节比对——空白、键序、重复键、校验和大小写、指数写法、`\u` 转义全部在这一步被拒。
+  - 域分隔防止同一签名被别的协议复用；阈值与摘要构造见 §6。
+  - 签名恢复与 intent 摘要复用 `aegis-chain-eth`，仓库内不出现第三份 keccak/secp256k1 实现。
+  - 实现过程中发现并修正了规范自身的矛盾：§14 向量原用校验和大小写，按 §5 规则 6 应被拒绝；向量已按规范重算，域分隔串未变，已签发 mandate 不受影响。
+- 攻击路径测试矩阵（`packages/guardrail-mandate/test/mandate.test.js`）：
+  - 校验和大小写 / 空白 / 重复键 / 未知键 → `MANDATE_MALFORMED`。
+  - high-`s`、agent 私钥冒充 owner → `MANDATE_BAD_SIGNATURE`。
+  - 过期、`issuedAt` 超前 → `MANDATE_EXPIRED`；链不符 → `MANDATE_WRONG_CHAIN`；代币不在白名单 → `MANDATE_UNSUPPORTED_ASSET`；链上已撤销 → `MANDATE_REVOKED`。
+  - 签名后改限额 → 恢复出错误地址，拒绝。
+  - base64url 传输形态与原始 JSON 结果一致。
+
+---
+
+### INV-012 — Evidence Binds to Authority
+
+> **MUST**：当产生方提供 `mandateDigest` 时，AP2 证据必须把它写入 payload 绑定字段，使其同时进入 `payload_hash` 与联签；验证方若要求授权绑定，缺失或不匹配必须拒绝。
+>
+> **MUST NOT**：把"快照已被护栏签署"当作"该护栏本身被授权"；静默接受未绑定授权的证据为合规。
+
+- 对应：`docs/AP2-INTEROP.md`、`docs/SPEND-MANDATE-SPEC.md` §2.1。
+- 状态：**Implemented**（可选绑定，fail-closed）。
+  - 绑定字段 `aegis.mandate_digest` 仅在提供时写入；不提供时 payload 与旧版本字节一致，**已联签的 mandate 继续可验**。
+  - 畸形 digest（非 `0x` + 64 位小写 hex）构造期抛错，不做"尽力绑定"。
+  - `verifyCosignature(mandate, { snapshot, mandateDigest })`：不匹配 → `different authority`；证据未绑定而验证方要求 → `does not prove the authority`。
+- 攻击路径测试矩阵（`packages/guardrail-ap2/test/guardrail-ap2.test.js`）：
+  - 提供 digest → 出现在绑定中且参与哈希。
+  - 不提供 → 不出现该键（向后兼容）。
+  - 授权不匹配 → 拒绝；未绑定但验证方要求 → 拒绝；畸形 digest → 抛错。
+
+---
+
 ## 4. 验证方式（CI 集成）
 
-每条不变量对应一组自动化测试；正式包入口 `npm run test:release-packages` 覆盖 6 个正式发布包，验收口径：**所有攻击路径 fail closed**，且必须有可引用的测试/链上收据证据（`Architecture → Threat → Invariant → Control → Test → Evidence`）。
+每条不变量对应一组自动化测试；正式包入口 `npm run test:release-packages` 覆盖 8 个正式发布包，验收口径：**所有攻击路径 fail closed**，且必须有可引用的测试/链上收据证据（`Architecture → Threat → Invariant → Control → Test → Evidence`）。
 
 ### 4.1 测试入口映射（当前仓库）
 
@@ -265,6 +331,9 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 | INV-008 | `packages/agent-keys/test/*`、`mcp-server/test/mcp-smart-account-t2.test.js`、`mcp-server/test/mcp-smart-account-smoke.test.js`、`mcp-server/test/relayer-operations.test.js` | PolicyTimelock 通知/撤销；audit schema 校验；policy_change 指纹审计；relayer attempts/retried/reconciled 进审计（对账不重发） |
 | INV-009 | `packages/agent-sdk/test/message-security.test.js`、`packages/agent-sdk/test/transport-security.test.js`、`packages/agent-sdk/test/transport-mtls.test.js`、`packages/agent-sdk/test/transport-mtls-e2e.test.js` | 验签通过后才 record anti-replay；明文/未知身份/篡改/重放/过期/target≠self fail-closed；replay store 原子持久化；mTLS 明文/伪造/过期/TLS1.2 fail-closed（8/8）；signed transport + mTLS + replay guard 全链路三层组合 + 重启持久化 + 跨服务重放（6/6） |
 | INV-009（多实例） | `packages/agent-sdk/test/store-interface.test.js`、`packages/agent-sdk/test/transport-distributed.test.js` | local/sqlite 双后端语义一致 + 原子 readModifyWrite + claim 恰好一次；双实例共享 replay store：首 200 / 次 403 / 重启不丢 / 共享后端降级 fail-closed（不静默退化为各实例独立窗口） |
+| INV-010 | `contracts/solidity/test/Settlement.t.sol` | 通过路径真实转账；超限/篡改/重放/暂停 → 拒绝且零资金移动；余额不足整体回滚；USDT 型无返回值代币可结算；返回 false 的代币被拒且不产生 `Executed` |
+| INV-011 | `packages/guardrail-mandate/test/mandate.test.js` | 规范字节逐字节比对；校验和大小写/空白/重复键/未知键拒；high-s 拒；过期/错链/非白名单代币/已撤销拒；签名后改限额拒 |
+| INV-012 | `packages/guardrail-ap2/test/guardrail-ap2.test.js` | `mandate_digest` 参与 payload 哈希与联签；不提供时字节不变；授权不匹配/未绑定但被要求 → 拒绝；畸形 digest 构造期抛错 |
 | INV-008（Sprint 7 可观测） | `mcp-server/test/metrics-sprint7.test.js`、`mcp-server/test/health-alerting.test.js` | `/metrics` 开启→Prometheus text + 进程/链上健康/store 标签维度、未设端口→不监听（基线不回归）；readiness 依赖失败→503、`HEALTH_STRICT_STARTUP=1` fatal 失败→拒绝启动；告警规则命中→`alert_fired` 落审计、关闭 gate→无行为变化 |
 | INV-008/Sprint7（profile） | `mcp-server/test/deployment-profile.test.js`、`mcp-server/test/release-preflight.test.js` | production 缺操作键/artifact → fail-closed 抛 `code`；local 缺 RPC 不报错；dry-run 不监听端口；preflight 缺密码/缺 artifact → exit 1，满足 → exit 0；6 包版本 lockstep |
 | INV-001（Sprint 7 密钥） | `mcp-server/test/secret-store.test.js` | env: 引用读 process.env / file: 引用读文件（trim）/ 裸值原样；kms 后端无 provider → `SECRET_KMS_NOT_CONFIGURED` fail-closed；provider 可插拔；chain-config 走 resolver（file: 解析为真实密钥），缺省 env 直读不变；生产 mTLS 缺受控 CA → 拒绝（不回退自签）、受控 CA 签发 + 身份绑定 + 不写 ca-key.pem |
