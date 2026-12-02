@@ -118,7 +118,7 @@ v2 may add a `policyHash` committing to them.
 ### 4.2 Example
 
 ```json
-{"v":1,"account":"0x00000000000000000000000000000000000000Ac","sessionId":"0xabababababababababababababababababababababababababababababababab","agentId":"agent-1","agentKey":"0x1563915e194D8CfBA1943570603F7606A3115508","chainId":84532,"asset":"0x036CbD53842c5426634e7929541eC2318f3dCF7e","maxPerTx":"10000","maxDaily":"50000","issuedAt":1700000000000,"expiresAt":1700003600000}
+{"v":1,"account":"0x00000000000000000000000000000000000000ac","sessionId":"0xabababababababababababababababababababababababababababababababab","agentId":"agent-1","agentKey":"0x1563915e194d8cfba1943570603f7606a3115508","chainId":84532,"asset":"0x036cbd53842c5426634e7929541ec2318f3dcf7e","maxPerTx":"10000","maxDaily":"50000","issuedAt":1700000000000,"expiresAt":1700003600000}
 ```
 
 ---
@@ -366,28 +366,32 @@ agent addr = 0x1563915e194D8CfBA1943570603F7606A3115508
 canonical JSON:
 
 ```json
-{"v":1,"account":"0x00000000000000000000000000000000000000Ac","sessionId":"0xabababababababababababababababababababababababababababababababab","agentId":"agent-1","agentKey":"0x1563915e194D8CfBA1943570603F7606A3115508","chainId":84532,"asset":"0x036CbD53842c5426634e7929541eC2318f3dCF7e","maxPerTx":"10000","maxDaily":"50000","issuedAt":1700000000000,"expiresAt":1700003600000}
+{"v":1,"account":"0x00000000000000000000000000000000000000ac","sessionId":"0xabababababababababababababababababababababababababababababababab","agentId":"agent-1","agentKey":"0x1563915e194d8cfba1943570603f7606a3115508","chainId":84532,"asset":"0x036cbd53842c5426634e7929541ec2318f3dcf7e","maxPerTx":"10000","maxDaily":"50000","issuedAt":1700000000000,"expiresAt":1700003600000}
 ```
 
 ```
 DOMAIN        = 0x36cf224f3f5967bec058a130e29e6b205393afce6d1931a8b8587ce115b4c004
-bodyHash      = 0x39aa5b3326dd8798b90f7b9e15d942b6c071dcbf72cad6cbfaf1a1de0afb7316
-mandateDigest = 0x84c1bb2b58928f2931d059375eef2463ae7c713aa77cd9ca4ebf044d56be0113
-signature     = 0xbf99943ee45cae2658a49654f1af41754d0bb91960ff8bf50d811ed3388c8c8e2fe25ccea952e5be0848c2a9d7b9e7fc8dc8e3e2c558bdf7ee31f875777450051b
+bodyHash      = 0x864ece58f1d446aab5f1fcc8d195d4a4e457b411741e603fd48a044cf6be63d4
+mandateDigest = 0x99c751482db0eff7659c1a71996b89ead23d77960957544c374947e7ccc0096e
+signature     = 0x03a774f8f123ad8ce3460a40b02b514be5c7d5369d733835f873c76764299f840234170ac5dac4a25d660f65af4e67f05be8a0e74c218772718120644eeb5cd51c
 recovered     = 0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A   // == owner
 ```
 
 ### 14.3 Payment authorization
 
 ```json
-{"sessionId":"0xabab…ab","action":"transfer","chain":"ethereum","asset":"USDC","amount":10000,"recipient":"0x000000000000000000000000000000000000dEaD","contract":"0x036CbD53842c5426634e7929541eC2318f3dCF7e","method":"transfer","nonce":1,"agentId":"agent-1","sessionIssuedAt":1700000000000,"sessionExpiresAt":1700003600000}
+{"sessionId":"0xabababababababababababababababababababababababababababababababab","action":"transfer","chain":"ethereum","asset":"USDC","amount":10000,"recipient":"0x000000000000000000000000000000000000dEaD","contract":"0x036cbd53842c5426634e7929541ec2318f3dcf7e","method":"transfer","nonce":1,"agentId":"agent-1","sessionIssuedAt":1700000000000,"sessionExpiresAt":1700003600000}
 ```
 
 ```
-intentDigest = 0x3acc224e80b75ee3c5d537b26320c4bc49a3f80e7cde08554dcd9ee23c7b4275
-signature    = 0xb608af8d7fed36c3002a3050547a224c75c5cb236108a33255a33425e8027aed5e7f21cef8e80b2e78db8eee0492d735f83691f040f40195fe4d0dbf31c45ff91b
+intentDigest = 0x8c471cd8cead4961fe8cba30a1785bd830f80e26be5422267df6bc25bd7db284
+signature    = 0xd624fc480c19c2daf6ce3ee2d04978291e8f28f90a1008126769d72065e56eac211e442501677eed3b3b131628d9a24fafd30a16ccffc272156a4ae9e1512f571b
 recovered    = 0x1563915e194D8CfBA1943570603F7606A3115508   // == agent key
 ```
+
+These four values are asserted by `packages/guardrail-mandate/test/mandate.test.js`.
+Run `npm test --workspace packages/guardrail-mandate` to check them rather than
+trusting this document.
 
 ---
 
@@ -401,6 +405,7 @@ recovered    = 0x1563915e194D8CfBA1943570603F7606A3115508   // == agent key
 | Settlement token | `SmartAccount.enableSettlement`, `settlementToken(sessionId)` |
 | On-chain enforcement | `SmartAccount.executeFromAgent` (checks → `_safeTransfer`) |
 | Off-chain decision | `packages/guardrail-x402` → `createX402Guardrail` |
+| Mandate verification | `packages/guardrail-mandate` → `verifyMandate` / `verifyAuthorization` |
 | Evidence binding | `packages/guardrail-ap2` → `createAp2MandateBuilder` |
 | Session narrowing | `packages/agent-keys/src/session.js` |
 | Reference run | `examples/demo-onchain-guard.mjs` |
