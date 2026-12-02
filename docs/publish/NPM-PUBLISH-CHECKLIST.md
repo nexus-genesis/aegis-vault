@@ -2,37 +2,34 @@
 
 目标：让陌生人在 `npm i` 之后 5 分钟内跑通，而不是读源码。
 
-现状：所有包都是 `private` 之外的可发布状态，但**元数据不完整**，且从未发布过。按下面顺序做，一次过。
+现状（2026-12 实测，勿凭印象）：
 
----
+- **发布已完成**：`aegis-vault@0.7.0` 已通过 CI OIDC 发布并带 provenance；`guardrail-x402/ap2`、`erc8004`、`cli`、`mcp` 已有 `0.1.0`。
+- **仍在旧版**：`agent-sdk`(0.4.0)、`chain-eth`(0.4.0)、`chain-sol`(0.3.2)、`chain-adapters`(0.3.2) 与仓库版本不一致。
+- **元数据**：`description` 全包已有；`repository` 已补齐；各包 `LICENSE` 已补齐。
+- **`exports`**：新包（mandate）已带；已发布包仍缺的**不要盲目补** —— 给已发布包加 `exports` 会禁掉现有深层导入，属破坏性变更，放到下一次 minor 一起做。
 
 ## 0. 前置检查
 
 ```bash
-npm whoami                                  # 必须已登录
 npm view aegis-guardrail-mandate version    # 404 = 名字可用；有版本 = 已被占用
 ```
 
-- [ ] npm 账号已开 **2FA**（发布必需，`--otp` 或浏览器确认）
-- [ ] 确认 scope：无 scope 的 `aegis-*` 若被占，改用 `@aegis-vault/guardrail-mandate`
-- [ ] 根 `LICENSE`（MIT）已存在
+- [ ] 目标包已在 npmjs 配置 **Trusted Publisher**（GitHub Actions / `nexus-genesis` / `aegis-vault` / `npm-publish.yml` / `production`，并勾选允许直接发布）
+- [ ] 根 `LICENSE`（MIT）已存在，且已复制进各包目录
 
-## 1. 补齐元数据（三个包都缺）
+> 发布走 CI（tag 触发 `npm-publish.yml`，OIDC + provenance）。**不要手动 `npm publish`**：本账号的 2FA 策略会拒绝带 token 的发布（403 `Two-factor authentication ... required`），这也是早期四次发布失败的根因。
 
-逐个包改 `package.json`，缺一项就别发：
+## 1. 元数据核对（逐项，已大部分就绪）
 
-| 字段 | 值 | 原因 |
+| 字段 | 要求 | 原因 |
 |---|---|---|
-| `description` | 一句话，含关键词 agent / spend limit | npm 搜索与卡片 |
+| `description` | 一句话，含 agent / spend limit 关键词 | npm 搜索与卡片 |
 | `repository` | `{"type":"git","url":"git+https://github.com/nexus-genesis/aegis-vault.git","directory":"packages/xxx"}` | 源码链接 |
-| `homepage` | `https://github.com/nexus-genesis/aegis-vault#readme` | 卡片 |
-| `bugs` | `{"url":"…/issues"}` | 反馈入口 |
 | `keywords` | `["ai-agents","payments","x402","ap2","erc-4337"]` | 可发现性 |
 | `engines` | `{"node":">=18"}` | CI 已覆盖 18/20/22 |
-| `publishConfig` | `{"access":"public"}` | 防误发私有 |
-| `exports` | `{".":"./src/index.js"}` | 禁止深层导入，留升级余地 |
-
-**另需**：把根 `LICENSE` 复制进每个包目录。npm 只打包包内文件，根目录的 LICENSE 不会跟着走。
+| `exports` | `{".":"./src/index.js"}` | 仅对新包；已发布包见上文警告 |
+| `LICENSE` 文件 | 包目录内一份 | npm 只打包包内文件，根目录的不会跟着走 |
 
 ## 2. 依赖顺序（不能乱）
 
@@ -120,9 +117,10 @@ node --input-type=module -e "import('aegis-guardrail-mandate').then(m=>console.l
 
 ---
 
-## 阻塞项（现在就能看到）
+## 阻塞项（2026-12 实测）
 
-1. 三个包的 `description` / `repository` / `exports` 全缺 —— 半小时能补齐。
-2. 各包目录没有 `LICENSE` —— 复制即可。
-3. `aegis-chain-eth` 的 `files` 包含 `test`，需确认是否只想要 `test/helpers`。
-4. 没有发布工作流 —— 建议先手动发一次，再加 CI provenance。
+1. **Trusted Publisher 未配齐** —— 目前只有 `aegis-vault` 配好；其余 10 个包发布会 404 `package not found`（OIDC exchange 失败）。这是唯一挡在"能发"前面的项。
+2. **版本断层** —— `agent-sdk`/`chain-eth`/`chain-sol`/`chain-adapters` 仓库版本领先 npm 一个版本；`chain-eth@0.5.0` 依赖 `agent-sdk@^0.5.0`，后者未发 → 安装会 404。必须按依赖顺序先发。
+3. **`guardrail-mandate` 首次发布** —— 已接入 publish 循环与 release-bump SCAN，但需要先合并 PR 并在 npm 上占好名字。
+4. **`aegis-chain-eth` 的 `files` 包含 `test`** —— 确认是否只想要 `test/helpers`（当前是有意暴露测试辅助）。
+5. **审计** —— 结算腿改了 `SmartAccount.sol`（+76/−4），属于必须覆盖的审计范围；这是外部依赖的硬阻断，不是发布阻断。

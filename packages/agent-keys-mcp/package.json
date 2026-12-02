@@ -15,5 +15,11 @@
   },
   "engines": {
     "node": ">=18"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nexus-genesis/aegis-vault.git",
+    "directory": "packages/agent-keys-mcp"
+  },
+  "license": "MIT"
 }

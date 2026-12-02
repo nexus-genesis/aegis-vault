@@ -26,5 +26,10 @@
   "engines": {
     "node": ">=18.0.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nexus-genesis/aegis-vault.git",
+    "directory": "packages/guardrail-ap2"
+  },
   "license": "MIT"
 }
