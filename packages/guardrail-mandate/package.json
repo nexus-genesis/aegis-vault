@@ -4,6 +4,9 @@
   "description": "Reference verifier for the Aegis Spend Mandate — an owner-issued, offline-verifiable spend authority for AI agents.",
   "type": "module",
   "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
   "files": [
     "src",
     "README.md"

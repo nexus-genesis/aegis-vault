@@ -163,7 +163,8 @@ jobs:
           echo "npm whoami ($WHOAMI_STATE)"
           for p in packages/agent-keys packages/agent-sdk packages/chain-eth \
                    packages/chain-sol packages/chain-adapters mcp-server \
-                   packages/guardrail-x402 packages/guardrail-ap2 packages/registry-8004 \
+                   packages/guardrail-x402 packages/guardrail-ap2 \
+                   packages/guardrail-mandate packages/registry-8004 \
                    packages/agent-keys-cli packages/agent-keys-mcp; do
             name=$(node -p "require('./' + process.argv[1] + '/package.json').name" "$p")
             version=$(node -p "require('./' + process.argv[1] + '/package.json').version" "$p")

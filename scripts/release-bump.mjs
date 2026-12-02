@@ -40,9 +40,18 @@ const PUBLISHED = {
 };
 
 // Every workspace package.json that must be scanned for cross-references.
+// The version-aligned set is derived from PUBLISHED, but packages outside it
+// still consume published ones (e.g. guardrail-mandate → chain-eth). Leaving
+// them out ships stale caret ranges and the install 404s.
 const SCAN = [
   'package.json',
   ...Object.keys(PUBLISHED).map((p) => `${p}/package.json`),
+  'packages/guardrail-x402/package.json',
+  'packages/guardrail-ap2/package.json',
+  'packages/guardrail-mandate/package.json',
+  'packages/registry-8004/package.json',
+  'packages/agent-keys-cli/package.json',
+  'packages/agent-keys-mcp/package.json',
 ];
 
 const apply = process.argv.includes('--apply');
