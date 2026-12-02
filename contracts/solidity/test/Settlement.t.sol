@@ -240,4 +240,45 @@ contract SettlementTest is Test {
 
         assertEq(bad.balanceOf(RECIPIENT), 0, "no funds moved");
     }
+
+    /// Fuzz: for any amount inside the per-tx ceiling, exactly that amount
+    /// leaves the account and arrives at the recipient — no rounding, no
+    /// fee, no drift.
+    function testFuzz_settlement_moves_exactly_signed_amount(uint256 amount) public {
+        amount = bound(amount, 1, 1000);
+        SmartAccount.IntentFields memory i = _intent(vm.toString(RECIPIENT), amount, 1);
+        bytes memory sig = _sign(i);
+
+        vm.prank(OWNER);
+        acct.enableSettlement(SESSION_ID, address(token));
+
+        uint256 acctBefore = token.balanceOf(address(acct));
+        uint256 rcptBefore = token.balanceOf(RECIPIENT);
+
+        acct.executeFromAgent(i, sig);
+
+        assertEq(token.balanceOf(address(acct)), acctBefore - amount, "exact debit");
+        assertEq(token.balanceOf(RECIPIENT), rcptBefore + amount, "exact credit");
+    }
+
+    /// Fuzz: for any amount above the ceiling, nothing moves at all —
+    /// regardless of whether the account could have afforded it.
+    function testFuzz_over_limit_never_moves(uint256 amount) public {
+        amount = bound(amount, 1001, type(uint256).max);
+        SmartAccount.IntentFields memory i = _intent(vm.toString(RECIPIENT), amount, 1);
+        bytes memory sig = _sign(i);
+
+        vm.prank(OWNER);
+        acct.enableSettlement(SESSION_ID, address(token));
+
+        uint256 acctBefore = token.balanceOf(address(acct));
+
+        vm.expectRevert(
+            abi.encodeWithSelector(SmartAccount.AmountExceedsPerTx.selector, uint256(1000))
+        );
+        acct.executeFromAgent(i, sig);
+
+        assertEq(token.balanceOf(address(acct)), acctBefore, "account untouched");
+        assertEq(token.balanceOf(RECIPIENT), 0, "recipient untouched");
+    }
 }
