@@ -39,15 +39,15 @@ const SESSION_BINDING = { agentId: AGENT_ID, sessionId: SESSION_ID, issuedAt: IS
 
 const INTENT = {
   action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-  recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+  recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
 };
 
 const WHITELIST = {
   allowedChains: ['ethereum'],
   allowedAssets: ['USDC'],
-  allowedContracts: ['0xToken'],
+  allowedContracts: ['0x00000000000000000000000000000000000000a0'],
   allowedMethods: ['transfer'],
-  allowedRecipients: ['0xRecipient'],
+  allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
 };
 
 let server;
@@ -252,7 +252,7 @@ test('T1 signed preview arms the gate → execute proceeds', async () => {
   // 非 required action（balance）即使无 preview 也不拦截。
   const balance = await callTool('smart_account_preview', {
     action: 'balance', chain: 'ethereum', asset: 'USDC', amount: '0',
-    recipient: '0xRecipient', contract: '0xToken', method: 'view', nonce: '2',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'view', nonce: '2',
   });
   assert.equal(balance.success, true);
 });

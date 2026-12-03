@@ -49,14 +49,14 @@ const EXPIRES_AT = Date.now() + 3600_000;
 const WHITELIST = {
   allowedChains: ['ethereum'],
   allowedAssets: ['USDC'],
-  allowedContracts: ['0xToken'],
+  allowedContracts: ['0x00000000000000000000000000000000000000a0'],
   allowedMethods: ['transfer'],
-  allowedRecipients: ['0xRecipient'],
+  allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
 };
 
 const INTENT = {
   action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-  recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+  recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
 };
 
 const SESSION_BINDING = { agentId: AGENT_ID, sessionId: SESSION_ID, issuedAt: ISSUED_AT, expiresAt: EXPIRES_AT };

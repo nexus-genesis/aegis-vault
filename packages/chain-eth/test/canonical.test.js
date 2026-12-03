@@ -33,10 +33,10 @@ const FIXED_PRIVKEY = '0x' + '11'.repeat(32);
 const GOLDEN_ADDR = '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A';
 // EIP-712 domain fixed so the digest is independent of deployment address.
 const GOLDEN_DOMAIN = { chainId: 8453, verifyingContract: '0x1111111111111111111111111111111111111111' };
-const GOLDEN_STRUCT_HASH = '0xe0279a0d501752f5475e153a47bf0e82d2eb02e05fedf37df592058d331d939b';
+const GOLDEN_STRUCT_HASH = '0x2ee88997e31b69ba388ab0b7fd949ae476cb77363e4b4e214b89a1a09cc0733e';
 const GOLDEN_DOMAIN_SEPARATOR = '0x396ed31a9600946316afd59c5db7f6629fef8d7f1392d7949f3be284442b711c';
-const GOLDEN_DIGEST = '0xb76247816e47e7d0900ed7f1cfe7d0ec23c39d97c90e91e650f36119c30dc2bd';
-const GOLDEN_SIG = '0x3d91ed4f08fc05964dde6f4b464992f69dd75a8e344286d123801bcabe76054d6d5755bdf677c449a304b40de0c1d394bb9ae558f808d05b5aab0b093b24c6ae1c';
+const GOLDEN_DIGEST = '0xeaa9becdbd20783459f6c5731cdeb912d5fc063b7ec75a567cfdfd56f538cf65';
+const GOLDEN_SIG = '0x42263e442479292eabeebdfe788be54764ab809a971a1bae3c2c5202cbdeed79006e52ef8c4f0399908e49bdb6f7daaf41fb53930d8f867592050bd7115851301b';
 
 function goldenCanonical() {
   return {
@@ -46,8 +46,8 @@ function goldenCanonical() {
     chain: 'ethereum',
     asset: 'USDC',
     amount: '100',
-    recipient: '0xRecipient',
-    contract: '0xContract',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000c0',
     method: 'transfer',
     nonce: '1',
     agentId: 'agent-1',
@@ -195,8 +195,8 @@ test('canonicalizeAssetIntent output feeds the canonical digest + signature path
     chain: 'ethereum',
     asset: 'USDC',
     amount: '100',
-    recipient: '0xRecipient',
-    contract: '0xContract',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000c0',
     method: 'transfer',
     nonce: '1',
   };
@@ -232,8 +232,8 @@ test('signSmartAccountIntent returns a Solidity-compatible payload + digest + si
     chain: 'ethereum',
     asset: 'USDC',
     amount: '100',
-    recipient: '0xRecipient',
-    contract: '0xContract',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000c0',
     method: 'transfer',
     nonce: '1',
   };
@@ -267,8 +267,8 @@ test('verifySmartAccountIntent round-trips the official EVM signing path', () =>
     chain: 'ethereum',
     asset: 'USDC',
     amount: '5',
-    recipient: '0xRecipient',
-    contract: '0xContract',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000c0',
     method: 'transfer',
     nonce: '9',
   };
@@ -294,7 +294,7 @@ test('explicit session.sessionId is honored (on-chain registration flow)', () =>
   };
   const canonical = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '5',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer', nonce: '1',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer', nonce: '1',
   });
   assert.equal(canonical.sessionId, '0x' + 'cd'.repeat(32));
 });

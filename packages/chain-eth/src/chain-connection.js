@@ -493,7 +493,7 @@ export class ChainConnection {
       }
       // The contract emits Executed(sessionId, txId, amount) — decode it for
       // a structured result instead of re-hashing off-chain.
-      const executed = (receipt.logs ?? [])
+      const parsedLogs = (receipt.logs ?? [])
         .map((l) => {
           try {
             return this.contract.interface.parseLog({ topics: l.topics, data: l.data });
@@ -501,14 +501,23 @@ export class ChainConnection {
             return null;
           }
         })
-        .find((p) => p?.name === 'Executed');
+        .filter(Boolean);
+      const executed = parsedLogs.find((p) => p.name === 'Executed');
+      const settled = parsedLogs.find((p) => p.name === 'Settled');
+      const validated = parsedLogs.find((p) => p.name === 'Validated');
       return {
         ok: true,
         txHash: tx.hash,
         receipt,
-        txId: executed ? executed.args.txId : null,
-        amount: executed ? executed.args.amount : null,
-        sessionId: executed ? executed.args.sessionId : null,
+        txId: executed?.args.txId ?? settled?.args.txId ?? validated?.args.txId ?? null,
+        amount: executed?.args.amount ?? null,
+        sessionId: executed?.args.sessionId ?? null,
+        // M-2 v2: Executed only means "policy passed". Settled means a token
+        // transfer happened; Validated means validate-only (no value moved).
+        settled: Boolean(settled),
+        validated: Boolean(validated),
+        received: settled ? settled.args.received : null,
+        measured: settled ? settled.args.measured : null,
       };
     } catch (err) {
       return { ok: false, ...decodeFailure(err, this.contract.interface) };

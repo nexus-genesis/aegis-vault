@@ -42,7 +42,7 @@ const EXPIRES_AT = Date.now() + 3600_000;
 const SESSION_BINDING = { agentId: AGENT_ID, sessionId: SESSION_ID, issuedAt: ISSUED_AT, expiresAt: EXPIRES_AT };
 const INTENT = {
   action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-  recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+  recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
 };
 
 const STATE_FILE = join(tmpdir(), `ops-demo-state-${process.pid}-${Date.now()}.json`);
@@ -157,8 +157,8 @@ async function main() {
     agentEvmAddress: addressForPrivateKey(AGENT_PK),
     issuedAt: ISSUED_AT, expiresAt: EXPIRES_AT,
     maxPerTx: '100', maxDaily: '500',
-    allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'],
-    allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'],
+    allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000a0'],
+    allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
   });
   console.log(`  setup        : success=${setup.success} onChain=${setup.onChain} account=${setup.accountId?.slice(0, 12)}…`);
 

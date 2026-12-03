@@ -61,8 +61,8 @@ const GOLDEN_ADDR = '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A';
 // Offline golden domain (fixed so the digest does not depend on a deployed
 // address). On-chain tests derive the real domain from the live connection.
 const GOLDEN_OFFLINE_DOMAIN = { chainId: 8453, verifyingContract: '0x' + '11'.repeat(20) };
-const GOLDEN_DIGEST = '0xb76247816e47e7d0900ed7f1cfe7d0ec23c39d97c90e91e650f36119c30dc2bd';
-const GOLDEN_SIG = '0x3d91ed4f08fc05964dde6f4b464992f69dd75a8e344286d123801bcabe76054d6d5755bdf677c449a304b40de0c1d394bb9ae558f808d05b5aab0b093b24c6ae1c';
+const GOLDEN_DIGEST = '0xeaa9becdbd20783459f6c5731cdeb912d5fc063b7ec75a567cfdfd56f538cf65';
+const GOLDEN_SIG = '0x42263e442479292eabeebdfe788be54764ab809a971a1bae3c2c5202cbdeed79006e52ef8c4f0399908e49bdb6f7daaf41fb53930d8f867592050bd7115851301b';
 
 const SESSION_ID = '0x' + 'ab'.repeat(32);
 const ISSUED_AT = 1700000000000; // ms epoch — matches the golden fixture
@@ -87,8 +87,8 @@ function goldenIntent() {
     chain: 'ethereum',
     asset: 'USDC',
     amount: '100',
-    recipient: '0xRecipient',
-    contract: '0xContract',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000c0',
     method: 'transfer',
     nonce: '1',
     agentId: 'agent-1',
@@ -101,9 +101,9 @@ function goldenIntent() {
 const GOLDEN_WHITELIST = {
   allowedChains: ['ethereum'],
   allowedAssets: ['USDC'],
-  allowedContracts: ['0xContract'],
+  allowedContracts: ['0x00000000000000000000000000000000000000c0'],
   allowedMethods: ['transfer'],
-  allowedRecipients: ['0xRecipient'],
+  allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
 };
 
 /** Boot a LocalChain (golden-window clock) + deploy SmartAccount. */
@@ -240,8 +240,8 @@ test('signSmartAccountIntent reproduces the exact golden fixture bytes', () => {
     chain: 'ethereum',
     asset: 'USDC',
     amount: '100',
-    recipient: '0xRecipient',
-    contract: '0xContract',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000c0',
     method: 'transfer',
     nonce: '1',
   };

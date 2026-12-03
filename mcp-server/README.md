@@ -187,7 +187,7 @@ flowchart LR
 - *"List open tasks and match them to my capabilities"*
 - *"Claim the top analysis task, work it, and submit the result"*
 - *"Create a governance proposal about the roadmap and open a vote"*
-- *"Set up a Smart Account for my agent with a 100 wei per-tx and 500 wei daily ceiling on USDC transfers, then preview whether a 25 USDC transfer to 0xRecipient would be admitted"*
+- *"Set up a Smart Account for my agent with a 100 wei per-tx and 500 wei daily ceiling on USDC transfers, then preview whether a 25 USDC transfer to 0x00000000000000000000000000000000000000b0 would be admitted"*
 - *"Execute my signed USDC transfer through the Smart Account and show me the txHash + remaining exposure"*
 
 ## Security note

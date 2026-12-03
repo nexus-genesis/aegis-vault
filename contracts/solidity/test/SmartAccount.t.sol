@@ -47,13 +47,13 @@ contract SmartAccountTest is Test {
     address internal constant GOLDEN_VERIFYING_CONTRACT =
         0x1111111111111111111111111111111111111111;
     bytes32 internal constant GOLDEN_STRUCT_HASH =
-        0xe0279a0d501752f5475e153a47bf0e82d2eb02e05fedf37df592058d331d939b;
+        0x2ee88997e31b69ba388ab0b7fd949ae476cb77363e4b4e214b89a1a09cc0733e;
     bytes32 internal constant GOLDEN_DOMAIN_SEPARATOR =
         0x396ed31a9600946316afd59c5db7f6629fef8d7f1392d7949f3be284442b711c;
     bytes32 internal constant GOLDEN_DIGEST =
-        0xb76247816e47e7d0900ed7f1cfe7d0ec23c39d97c90e91e650f36119c30dc2bd;
+        0xeaa9becdbd20783459f6c5731cdeb912d5fc063b7ec75a567cfdfd56f538cf65;
     bytes internal constant GOLDEN_SIG =
-        hex"3d91ed4f08fc05964dde6f4b464992f69dd75a8e344286d123801bcabe76054d6d5755bdf677c449a304b40de0c1d394bb9ae558f808d05b5aab0b093b24c6ae1c";
+        hex"42263e442479292eabeebdfe788be54764ab809a971a1bae3c2c5202cbdeed79006e52ef8c4f0399908e49bdb6f7daaf41fb53930d8f867592050bd7115851301b";
 
     SmartAccount internal acct;
     SmartAccountHarness internal harness;
@@ -78,9 +78,9 @@ contract SmartAccountTest is Test {
             5000, // maxDaily
             _arr("ethereum"),
             _arr("USDC"),
-            _arr("0xContract"),
+            _arr("0x00000000000000000000000000000000000000c0"),
             _arr("transfer"),
-            _arr("0xRecipient")
+            _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 
@@ -101,9 +101,9 @@ contract SmartAccountTest is Test {
             maxDaily,
             _arr("ethereum"),
             _arr("USDC"),
-            _arr("0xContract"),
+            _arr("0x00000000000000000000000000000000000000c0"),
             _arr("transfer"),
-            _arr("0xRecipient")
+            _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 
@@ -125,8 +125,8 @@ contract SmartAccountTest is Test {
             chain: "ethereum",
             asset: "USDC",
             amount: amount,
-            recipient: "0xRecipient",
-            contractAddr: "0xContract",
+            recipient: "0x00000000000000000000000000000000000000b0",
+            contractAddr: "0x00000000000000000000000000000000000000c0",
             method: "transfer",
             nonce: nonce,
             agentId: "agent-1",
@@ -315,7 +315,7 @@ contract SmartAccountTest is Test {
         vm.expectRevert(abi.encodeWithSelector(SmartAccount.NotOwner.selector, GOLDEN_ADDR));
         acct.registerSession(
             sid, "agent-evil", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 100, 100,
-            _arr("ethereum"), _arr("USDC"), _arr("0xContract"), _arr("transfer"), _arr("0xRecipient")
+            _arr("ethereum"), _arr("USDC"), _arr("0x00000000000000000000000000000000000000c0"), _arr("transfer"), _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 
@@ -341,6 +341,8 @@ contract SmartAccountTest is Test {
         vm.prank(EMERGENCY);
         vm.expectRevert(abi.encodeWithSelector(SmartAccount.NotOwner.selector, EMERGENCY));
         acct.resume();
+        // v2.1: resume is cooldown-gated (M-4), so the owner must wait 1h.
+        vm.warp(block.timestamp + 1 hours);
         vm.prank(OWNER);
         acct.resume();
         assertFalse(acct.paused());
@@ -427,7 +429,7 @@ contract SmartAccountTest is Test {
         vm.expectRevert(SmartAccount.InvalidSession.selector);
         acct.registerSession(
             sid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 0, 0,
-            _arr("ethereum"), _arr("USDC"), _arr("0xContract"), _arr("transfer"), _arr("0xRecipient")
+            _arr("ethereum"), _arr("USDC"), _arr("0x00000000000000000000000000000000000000c0"), _arr("transfer"), _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 
@@ -459,28 +461,28 @@ contract SmartAccountTest is Test {
         string[] memory selfEsc = abi.decode(vm.parseJson(json, ".self_escalation"), (string[]));
         string[] memory allowance = abi.decode(vm.parseJson(json, ".allowance_surface"), (string[]));
         for (uint256 i = 0; i < selfEsc.length; i++) {
-            assertTrue(harness.isEscalationForTest(selfEsc[i], ""), string.concat("self-escalation entry not rejected: ", selfEsc[i]));
+            assertTrue(harness.isEscalationForTest(selfEsc[i], "transfer"), string.concat("self-escalation entry not rejected: ", selfEsc[i]));
         }
         for (uint256 i = 0; i < allowance.length; i++) {
-            assertTrue(harness.isAllowanceSurfaceForTest(allowance[i], ""), string.concat("allowance-surface entry not rejected: ", allowance[i]));
+            assertTrue(harness.isAllowanceSurfaceForTest(allowance[i], "transfer"), string.concat("allowance-surface entry not rejected: ", allowance[i]));
         }
     }
 
     function test_deny_list_normalization_variants() public {
         // Casing / separator variants of deny actions must be caught — the
         // on-chain normalizer mirrors JS normalizeAction (INV-005/007).
-        assertTrue(harness.isEscalationForTest("INCREASE_LIMIT", ""));
-        assertTrue(harness.isEscalationForTest("IncreaseLimit", ""));
-        assertTrue(harness.isEscalationForTest("increase limit", ""));
-        assertTrue(harness.isEscalationForTest("ADD_OWNER", ""));
-        assertTrue(harness.isEscalationForTest("grant-Role", ""));
-        assertTrue(harness.isEscalationForTest("set_implementation_code", ""));
-        assertTrue(harness.isEscalationForTest("upgrade_and_call", ""));
-        assertTrue(harness.isAllowanceSurfaceForTest("APPROVE", ""));
-        assertTrue(harness.isAllowanceSurfaceForTest("approve_and_call", ""));
-        assertTrue(harness.isAllowanceSurfaceForTest("ApproveAndCall", ""));
-        assertTrue(harness.isAllowanceSurfaceForTest("set-approval-for-all", ""));
-        assertTrue(harness.isAllowanceSurfaceForTest("create_allowance", ""));
+        assertTrue(harness.isEscalationForTest("INCREASE_LIMIT", "transfer"));
+        assertTrue(harness.isEscalationForTest("IncreaseLimit", "transfer"));
+        assertTrue(harness.isEscalationForTest("increase limit", "transfer"));
+        assertTrue(harness.isEscalationForTest("ADD_OWNER", "transfer"));
+        assertTrue(harness.isEscalationForTest("grant-Role", "transfer"));
+        assertTrue(harness.isEscalationForTest("set_implementation_code", "transfer"));
+        assertTrue(harness.isEscalationForTest("upgrade_and_call", "transfer"));
+        assertTrue(harness.isAllowanceSurfaceForTest("APPROVE", "transfer"));
+        assertTrue(harness.isAllowanceSurfaceForTest("approve_and_call", "transfer"));
+        assertTrue(harness.isAllowanceSurfaceForTest("ApproveAndCall", "transfer"));
+        assertTrue(harness.isAllowanceSurfaceForTest("set-approval-for-all", "transfer"));
+        assertTrue(harness.isAllowanceSurfaceForTest("create_allowance", "transfer"));
         // method-level variants
         assertTrue(harness.isEscalationForTest("transfer", "addOwner"));
         assertTrue(harness.isEscalationForTest("transfer", "grant-role"));
@@ -496,8 +498,8 @@ contract SmartAccountTest is Test {
         // self-escalation nor an allowance-surface grant, so it must not be
         // in the deny list (misclassification would block legitimate
         // hardening ops and invite a future bypass patch).
-        assertFalse(harness.isEscalationForTest("decreaseAllowance", ""));
-        assertFalse(harness.isAllowanceSurfaceForTest("decreaseAllowance", ""));
+        assertFalse(harness.isEscalationForTest("decreaseAllowance", "transfer"));
+        assertFalse(harness.isAllowanceSurfaceForTest("decreaseAllowance", "transfer"));
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
@@ -524,7 +526,7 @@ contract SmartAccountTest is Test {
         vm.expectRevert(SmartAccount.InvalidSession.selector);
         acct.registerSession(
             sid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 1000, 5000,
-            _arr("ethereum"), _arr("USDC"), _arr("0xContract"), _arr("transfer"), _arr("0xRecipient")
+            _arr("ethereum"), _arr("USDC"), _arr("0x00000000000000000000000000000000000000c0"), _arr("transfer"), _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 
@@ -534,7 +536,7 @@ contract SmartAccountTest is Test {
         vm.expectRevert(SmartAccount.InvalidAgent.selector);
         acct.registerSession(
             sid, "agent-1", address(0), ISSUED_AT, EXPIRES_AT, 1000, 5000,
-            _arr("ethereum"), _arr("USDC"), _arr("0xContract"), _arr("transfer"), _arr("0xRecipient")
+            _arr("ethereum"), _arr("USDC"), _arr("0x00000000000000000000000000000000000000c0"), _arr("transfer"), _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 

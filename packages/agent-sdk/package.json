@@ -46,7 +46,7 @@
     "aegis-vault": "^0.7.0"
   },
   "peerDependencies": {
-    "aegis-chain-eth": "^0.6.0"
+    "aegis-chain-eth": "^0.7.0"
   },
   "peerDependenciesMeta": {
     "aegis-chain-eth": {

@@ -77,18 +77,31 @@ pragma solidity ^0.8.24;
  * on-chain (INV-005 self-escalation / INV-007 allowance surface).
  */
 library DenyList {
+    error NonAsciiAction(string field);
+    error EmptyAction(string field);
+
     /// Strip whitespace, underscores and dashes; lowercase A-Z.
     /// Mirrors packages/chain-eth/src/smart-account.js normalizeAction.
-    function normalize(string calldata value) internal pure returns (bytes memory out) {
+    /// v2 (L-4): non-ASCII and empty values are rejected outright, so a
+    /// Unicode look-alike (NBSP / BOM / KELVIN) can never normalize to a
+    /// different action on one side only.
+    function normalize(string calldata value, string memory field)
+        internal
+        pure
+        returns (bytes memory out)
+    {
         bytes memory b = bytes(value);
+        if (b.length == 0) revert EmptyAction(field);
         out = new bytes(b.length);
         uint256 n = 0;
         for (uint256 i = 0; i < b.length; i++) {
             uint8 c = uint8(b[i]);
+            if (c >= 0x80) revert NonAsciiAction(field);
             if (c == 0x20 || c == 0x09 || c == 0x0a || c == 0x0d || c == 0x0b || c == 0x0c || c == 0x5f || c == 0x2d) continue;
             if (c >= 0x41 && c <= 0x5a) c += 0x20;
             out[n++] = bytes1(c);
         }
+        if (n == 0) revert EmptyAction(field); // all separators -> empty
         assembly ("memory-safe") {
             mstore(out, n)
         }

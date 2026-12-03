@@ -62,8 +62,8 @@ test('intentToStruct maps payload → IntentFields (contract rename + BigInt)', 
     chain: 'ethereum',
     asset: 'USDC',
     amount: '25',
-    recipient: '0xRecipient',
-    contract: '0xToken', // payload field is `contract`
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000a0', // payload field is `contract`
     method: 'transfer',
     nonce: '1',
     agentId: 'agent-x',
@@ -72,7 +72,7 @@ test('intentToStruct maps payload → IntentFields (contract rename + BigInt)', 
   };
   const s = intentToStruct(payload);
   assert.equal(s.sessionId, SESSION_ID);
-  assert.equal(s.contractAddr, '0xToken'); // → struct.contractAddr
+  assert.equal(s.contractAddr, '0x00000000000000000000000000000000000000a0'); // → struct.contractAddr
   assert.equal(typeof s.amount, 'bigint');
   assert.equal(s.amount, 25n);
   assert.equal(typeof s.nonce, 'bigint');
@@ -149,9 +149,9 @@ test('deploy + registerSession + views', onChain, async () => {
       whitelist: {
         allowedChains: ['ethereum'],
         allowedAssets: ['USDC'],
-        allowedContracts: ['0xToken'],
+        allowedContracts: ['0x00000000000000000000000000000000000000a0'],
         allowedMethods: ['transfer'],
-        allowedRecipients: ['0xRecipient'],
+        allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
       },
     });
     assert.equal(reg.ok, true, reg.reason ?? 'register failed');
@@ -197,7 +197,7 @@ test('offline sign → broadcast executeFromAgent → on-chain state', onChain, 
       expiresAt: nowMs + 3600_000,
       maxPerTx: MAX_PER_TX,
       maxDaily: MAX_DAILY,
-      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
+      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000a0'], allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'] },
     });
 
     // Offline sign (agent key; no chain interaction). The EIP-712 domain is
@@ -206,7 +206,7 @@ test('offline sign → broadcast executeFromAgent → on-chain state', onChain, 
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
       domain: await conn.domain(),
@@ -265,7 +265,7 @@ test('simulateExecuteFromAgent decodes typed reverts (INV-007/003/005/002)', onC
       expiresAt: nowMs + 3600_000,
       maxPerTx: MAX_PER_TX,
       maxDaily: MAX_DAILY,
-      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
+      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000a0'], allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'] },
     });
 
     const domain = await conn.domain();
@@ -273,7 +273,7 @@ test('simulateExecuteFromAgent decodes typed reverts (INV-007/003/005/002)', onC
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
         ...overrides,
       },
       privateKeyHex: AGENT_PK,
@@ -306,7 +306,7 @@ test('simulateExecuteFromAgent decodes typed reverts (INV-007/003/005/002)', onC
       session: { ...session, sessionId: '0x' + 'cd'.repeat(32) },
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
       domain,
@@ -365,23 +365,24 @@ test('emergency brake: pause/freeze/resume/unfreeze + reduce-only limit', onChai
     const conn = dep.connection;
 
     const nowMs = Math.floor(Date.now() / 1000) * 1000;
-    const session = { agentId: 'agent-emerg', sessionId: SESSION_ID, issuedAt: nowMs, expiresAt: nowMs + 3600_000 };
+    const session = { agentId: 'agent-emerg', sessionId: SESSION_ID, issuedAt: nowMs, expiresAt: nowMs + 86_400_000 };
+    // M-4: the 1h cooldown needs a session that outlives two advances.
     await conn.registerSession({
       sessionId: SESSION_ID,
       agentId: session.agentId,
       agentEvmAddress: agentAddr,
       issuedAt: nowMs,
-      expiresAt: nowMs + 3600_000,
+      expiresAt: nowMs + 86_400_000,
       maxPerTx: MAX_PER_TX,
       maxDaily: MAX_DAILY,
-      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
+      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000a0'], allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'] },
     });
 
     const signed = signSmartAccountIntent({
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
       domain: await conn.domain(),
@@ -396,7 +397,8 @@ test('emergency brake: pause/freeze/resume/unfreeze + reduce-only limit', onChai
     assert.equal(sim.ok, false);
     assert.equal(sim.errorName, 'AccountPaused', diag(sim));
 
-    // Resume by owner → execution admissible again.
+    // Resume by owner, after the 1h cooldown (M-4) → execution admissible again.
+    chain.advanceTime(3600_000);
     await conn.resume({ signer: owner.connect(provider) });
     sim = await conn.simulateExecuteFromAgent(sig);
     assert.equal(sim.ok, true, sim.reason ?? 'expected admissible after resume');
@@ -429,7 +431,8 @@ test('emergency brake: pause/freeze/resume/unfreeze + reduce-only limit', onChai
     assert.equal(sim.ok, false);
     assert.equal(sim.errorName, 'AccountFrozen', JSON.stringify(sim));
 
-    // Unfreeze by owner → admissible again.
+    // Unfreeze by owner, after the 1h cooldown (M-4) → admissible again.
+    chain.advanceTime(3600_000);
     await conn.unfreeze({ signer: owner.connect(provider) });
     sim = await conn.simulateExecuteFromAgent(sig);
     assert.equal(sim.ok, true, sim.reason ?? 'expected admissible after unfreeze');
@@ -465,14 +468,14 @@ test('session expiry enforced on-chain (INV-003) via advanceTime', onChain, asyn
       expiresAt: nowMs + 3600_000,
       maxPerTx: MAX_PER_TX,
       maxDaily: MAX_DAILY,
-      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
+      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000a0'], allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'] },
     });
 
     const signed = signSmartAccountIntent({
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
       domain: await conn.domain(),
@@ -515,7 +518,7 @@ test('payloadDigest / intentToStruct consistent with contract hashIntent', onCha
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '42',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '7',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '7',
       },
       privateKeyHex: AGENT_PK,
       domain: await conn.domain(),
@@ -574,7 +577,7 @@ test('createChainConnection attaches to a deployed contract; revoke + typed priv
       expiresAt: nowMs + 3600_000,
       maxPerTx: MAX_PER_TX,
       maxDaily: MAX_DAILY,
-      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
+      whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000a0'], allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'] },
     });
     assert.equal(reg.ok, true, reg.reason ?? 'register via attached connection failed');
 
@@ -603,7 +606,7 @@ test('createChainConnection attaches to a deployed contract; revoke + typed priv
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
       domain: await conn.domain(),
@@ -621,7 +624,7 @@ test('createChainConnection attaches to a deployed contract; revoke + typed priv
       session,
       intent: {
         action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-        recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '2',
+        recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '2',
       },
       privateKeyHex: AGENT_PK,
       domain: await conn.domain(),

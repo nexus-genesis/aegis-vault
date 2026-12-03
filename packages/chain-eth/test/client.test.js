@@ -71,9 +71,9 @@ test('execute() performs the full EVM flow (register → sign → execute)', asy
     whitelist: {
       allowedChains: ['ethereum'],
       allowedAssets: ['USDC'],
-      allowedContracts: ['0xToken'],
+      allowedContracts: ['0x00000000000000000000000000000000000000a0'],
       allowedMethods: ['transfer'],
-      allowedRecipients: ['0xRecipient'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
     },
     maxPerTx: '100',
     maxDaily: '500',
@@ -87,8 +87,8 @@ test('execute() performs the full EVM flow (register → sign → execute)', asy
       chain: 'ethereum',
       asset: 'USDC',
       amount: '25',
-      recipient: '0xRecipient',
-      contract: '0xToken',
+      recipient: '0x00000000000000000000000000000000000000b0',
+      contract: '0x00000000000000000000000000000000000000a0',
       method: 'transfer',
       nonce: '1',
     },
@@ -121,7 +121,7 @@ test('prepareIntent + verify self-check works through the client', async () => {
     session,
     intent: {
       action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-      recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+      recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
     },
     privateKeyHex: evmKey,
   });
@@ -158,7 +158,7 @@ test('deny list still applies through the client (INV-005 / INV-007)', async () 
     session,
     intent: {
       action: 'increaseLimit', chain: 'ethereum', asset: 'USDC', amount: '1',
-      recipient: '0xRecipient', contract: '0xToken', method: 'increaseLimit', nonce: '1',
+      recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'increaseLimit', nonce: '1',
     },
     privateKeyHex: evmKey,
     claimedAmount: '1',

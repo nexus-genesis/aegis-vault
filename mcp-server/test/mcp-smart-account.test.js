@@ -38,9 +38,9 @@ const EXPIRES_AT = Date.now() + 3600_000;
 const WHITELIST = {
   allowedChains: ['ethereum'],
   allowedAssets: ['USDC'],
-  allowedContracts: ['0xToken'],
+  allowedContracts: ['0x00000000000000000000000000000000000000a0'],
   allowedMethods: ['transfer'],
-  allowedRecipients: ['0xRecipient'],
+  allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
 };
 
 const INTENT = {
@@ -48,8 +48,8 @@ const INTENT = {
   chain: 'ethereum',
   asset: 'USDC',
   amount: '25',
-  recipient: '0xRecipient',
-  contract: '0xToken',
+  recipient: '0x00000000000000000000000000000000000000b0',
+  contract: '0x00000000000000000000000000000000000000a0',
   method: 'transfer',
   nonce: '1',
 };

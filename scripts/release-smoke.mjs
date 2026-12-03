@@ -109,7 +109,7 @@ try {
 
   const intent = {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-    recipient: '0xSmoke', contract: '0xContract', method: 'transfer', nonce: '1',
+    recipient: '0xSmoke', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer', nonce: '1',
   };
   const sig = await sdk.signAgentAsset({ wallet, session, issuerPublicKey: issuer.publicKey, intent });
   assert.ok(typeof sig === 'string' && sig.length > 0, 'signAgentAsset must return a signature');
@@ -133,7 +133,7 @@ try {
     agentPublicKey: identity.publicKeyHex,
     issuedAt: session.issuedAt,
     expiresAt: session.expiresAt,
-    whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xContract'], allowedMethods: ['transfer'], allowedRecipients: ['0xSmoke'] },
+    whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000c0'], allowedMethods: ['transfer'], allowedRecipients: ['0xSmoke'] },
     maxPerTx: '100',
     maxDaily: '500',
   });

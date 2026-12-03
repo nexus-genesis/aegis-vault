@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createSmartAccount } from '../src/smart-account.js';
+import { createSmartAccount, normalizeAction } from '../src/smart-account.js';
 import { addressForPrivateKey, signSmartAccountIntent } from '../src/canonical.js';
 import { canonicalizeAssetIntent } from 'aegis-agent-sdk';
 import { PQCWallet } from 'aegis-vault';
@@ -23,6 +23,37 @@ const OWNER = '0x0000000000000000000000000000000000000001';
 const EMERGENCY = '0x0000000000000000000000000000000000000002';
 // EIP-712 domain used by the EVM-digest path (chain + verifying account).
 const TEST_DOMAIN = { chainId: 8453, verifyingContract: '0x' + 'aa'.repeat(20) };
+
+// ─── L-3 / L-4: address-typed whitelist and ASCII-only actions ───────────
+
+test('L-3: registerSession rejects a malformed whitelist address', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  const r = acct.registerSession({
+    by: OWNER,
+    sessionId: 'l3-bad',
+    agentId: session.agentId,
+    agentPublicKey: wallet.publicKey,
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    whitelist: {
+      allowedChains: ['ethereum'],
+      allowedAssets: ['USDC'],
+      allowedContracts: ['0xzz'],
+      allowedMethods: ['transfer'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
+    },
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(r.ok, false);
+  assert.match(String(r.reason), /InvalidAddress/);
+});
+
+test('L-4: normalizeAction rejects non-ASCII, empty and separator-only values', () => {
+  assert.throws(() => normalizeAction('approve\u00a0', 'action'), /NonAsciiAction/);
+  assert.throws(() => normalizeAction('', 'method'), /EmptyAction/);
+  assert.throws(() => normalizeAction('_- ', 'method'), /EmptyAction/);
+});
 
 async function setupAccount(overrides = {}) {
   const wallet = await PQCWallet.generate(); // agent key
@@ -52,9 +83,9 @@ function registerDefaultSession(acct, session, wallet, overrides = {}) {
     whitelist: {
       allowedChains: ['ethereum'],
       allowedAssets: ['USDC'],
-      allowedContracts: ['0xContract'],
+      allowedContracts: ['0x00000000000000000000000000000000000000c0'],
       allowedMethods: ['transfer'],
-      allowedRecipients: ['0xRecipient'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
     },
     maxPerTx: '100',
     maxDaily: '500',
@@ -129,7 +160,7 @@ test('executeFromAgent: valid signed intent executes and accrues spend', async (
 
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 1);
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, true, res.reason);
@@ -165,9 +196,9 @@ test('executeFromAgent: official EVM digest signature path mirrors Solidity', as
     whitelist: {
       allowedChains: ['ethereum'],
       allowedAssets: ['USDC'],
-      allowedContracts: ['0xContract'],
+      allowedContracts: ['0x00000000000000000000000000000000000000c0'],
       allowedMethods: ['transfer'],
-      allowedRecipients: ['0xRecipient'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
     },
     maxPerTx: '100',
     maxDaily: '500',
@@ -181,8 +212,8 @@ test('executeFromAgent: official EVM digest signature path mirrors Solidity', as
       chain: 'ethereum',
       asset: 'USDC',
       amount: '25',
-      recipient: '0xRecipient',
-      contract: '0xContract',
+      recipient: '0x00000000000000000000000000000000000000b0',
+      contract: '0x00000000000000000000000000000000000000c0',
       method: 'transfer',
       nonce: '1',
     },
@@ -207,7 +238,7 @@ test('INV-002: claimed amount diverging from signed payload amount is rejected',
 
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 1);
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '99999', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, false);
@@ -222,7 +253,7 @@ test('INV-002: forged signature is rejected (session-bound public key used)', as
   const attacker = await PQCWallet.generate();
   const { canonical } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 1);
   const forgedSig = await attacker.sign(JSON.stringify(canonical));
   const res = await acct.executeFromAgent({ payload: canonical, signature: forgedSig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
@@ -238,11 +269,11 @@ test('INV-003: whitelist violations are rejected on-chain (chain/asset/contract/
   registerDefaultSession(acct, session, wallet);
 
   const bad = [
-    { action: 'transfer', chain: 'solana', asset: 'USDC', amount: '10', recipient: '0xRecipient', contract: '0xContract', method: 'transfer' },
-    { action: 'transfer', chain: 'ethereum', asset: 'USDT', amount: '10', recipient: '0xRecipient', contract: '0xContract', method: 'transfer' },
-    { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0xRecipient', contract: '0xOther', method: 'transfer' },
-    { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0xRecipient', contract: '0xContract', method: 'swap' },
-    { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0xEvil', contract: '0xContract', method: 'transfer' },
+    { action: 'transfer', chain: 'solana', asset: 'USDC', amount: '10', recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
+    { action: 'transfer', chain: 'ethereum', asset: 'USDT', amount: '10', recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
+    { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c1', method: 'transfer' },
+    { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'swap' },
+    { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0x00000000000000000000000000000000000000e0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
   ];
   for (let i = 0; i < bad.length; i++) {
     const { canonical, sig } = await makeSignedIntent(session, bad[i]);
@@ -259,7 +290,7 @@ test('INV-003: revoked session signatures are rejected on-chain', async () => {
 
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const rev = acct.revokeSession({ by: EMERGENCY, sessionId: 's1' });
   assert.equal(rev.ok, true);
@@ -295,7 +326,7 @@ test('INV-003: payload bound to a DIFFERENT session is rejected', async () => {
   other.__wallet = wallet;
   const { canonical, sig } = await makeSignedIntent(other, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, false);
@@ -313,9 +344,9 @@ test('INV-005: self-escalation actions are rejected on-chain even with a VALID s
     whitelist: {
       allowedChains: ['ethereum'],
       allowedAssets: ['USDC'],
-      allowedContracts: ['0xContract'],
+      allowedContracts: ['0x00000000000000000000000000000000000000c0'],
       allowedMethods: ['transfer', 'increaseLimit', 'addOwner', 'upgrade', 'grantRole', 'setPolicy', 'delegatecall', 'transferOwnership', 'setMaxPerTx'],
-      allowedRecipients: ['0xRecipient'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
     },
   });
 
@@ -326,7 +357,7 @@ test('INV-005: self-escalation actions are rejected on-chain even with a VALID s
   for (let i = 0; i < escalationActions.length; i++) {
     const { canonical, sig } = await makeSignedIntent(session, {
       action: escalationActions[i], chain: 'ethereum', asset: 'USDC', amount: '10',
-      recipient: '0xRecipient', contract: '0xContract', method: escalationActions[i],
+      recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: escalationActions[i],
     });
     const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: i + 1 });
     assert.equal(res.ok, false, `action ${escalationActions[i]} must be rejected`);
@@ -341,7 +372,7 @@ test('INV-005: non-escalating actions still pass the chain layer', async () => {
 
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '5',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 1);
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '5', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, true, res.reason);
@@ -357,7 +388,7 @@ test('INV-006: pause blocks executions; only owner can resume', async () => {
   assert.equal(acct.pause({ by: EMERGENCY }).ok, true);
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, false);
@@ -365,8 +396,8 @@ test('INV-006: pause blocks executions; only owner can resume', async () => {
 
   // Emergency cannot resume (brake-only).
   assert.equal(acct.resume({ by: EMERGENCY }).ok, false);
-  // Owner can.
-  assert.equal(acct.resume({ by: OWNER }).ok, true);
+  // Owner can, after the 1h cooldown (M-4).
+  assert.equal(acct.resume({ by: OWNER, now: acct.pausedAt + 60 * 60 * 1000 }).ok, true);
 });
 
 test('INV-006: freeze blocks executions permanently; only owner can unfreeze', async () => {
@@ -378,15 +409,15 @@ test('INV-006: freeze blocks executions permanently; only owner can unfreeze', a
   assert.equal(acct.freeze({ by: EMERGENCY }).ok, true);
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, false);
   assert.match(res.reason, /frozen/i);
 
-  // Emergency cannot unfreeze its own brake; owner can.
+  // Emergency cannot unfreeze its own brake; owner can, after the cooldown.
   assert.equal(acct.unfreeze({ by: EMERGENCY }).ok, false);
-  assert.equal(acct.unfreeze({ by: OWNER }).ok, true);
+  assert.equal(acct.unfreeze({ by: OWNER, now: acct.frozenAt + 60 * 60 * 1000 }).ok, true);
 });
 
 test('INV-006: emergencyReduceLimit is reduce-only — raising is rejected', async () => {
@@ -421,7 +452,7 @@ test('INV-006: emergency key cannot move assets (no execution path exists for it
   const emergencyWallet = await PQCWallet.generate();
   const canonical = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
     nonce: '1',
   });
   const sig = await emergencyWallet.sign(JSON.stringify(canonical));
@@ -438,7 +469,7 @@ test('INV-007: nonce anti-replay — reuse and regression are rejected', async (
 
   const intent = {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   };
   const { canonical, sig } = await makeSignedIntent(session, intent, 1);
   const first = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
@@ -467,7 +498,7 @@ test('INV-007: nonce MUST be signed into the payload — unsigned-nonce payloads
   // engine must refuse to execute it.
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, false);
@@ -484,7 +515,7 @@ test('INV-007: SAME signature with a DIFFERENT nonce is rejected — signatures 
   // pins the transaction slot.
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 10);
   const first = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 10 });
   assert.equal(first.ok, true, first.reason);
@@ -500,7 +531,7 @@ test('INV-007: per-tx ceiling is enforced (split attacks bounded)', async () => 
 
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '150',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 1);
   const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '150', sessionId: 's1', nonce: 1 });
   assert.equal(res.ok, false);
@@ -515,7 +546,7 @@ test('INV-007: cumulative daily ceiling enforced across multiple tx', async () =
   // 6 × 90 = 540 > session maxDaily 500 → the 6th must be rejected.
   const intent = {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '90',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   };
   for (let i = 1; i <= 5; i++) {
     const { canonical, sig } = await makeSignedIntent(session, intent, i);
@@ -548,7 +579,7 @@ test('INV-007: account-level ceiling is an independent bound', async () => {
   // Session allows up to 500; account caps at 100. Two 60s exceed 100.
   const intent = {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '60',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   };
   const { canonical: c1, sig: s1 } = await makeSignedIntent(session, intent, 1);
   assert.equal((await acct.executeFromAgent({ payload: c1, signature: s1, claimedAmount: '60', sessionId: 's1', nonce: 1 })).ok, true);
@@ -584,9 +615,9 @@ test('INV-007: allowance-surface actions are rejected on-chain EVEN IF whitelist
     whitelist: {
       allowedChains: ['ethereum'],
       allowedAssets: ['USDC'],
-      allowedContracts: ['0xContract'],
+      allowedContracts: ['0x00000000000000000000000000000000000000c0'],
       allowedMethods: ['transfer', 'approve', 'permit', 'transferFrom', 'setApprovalForAll', 'increaseAllowance'],
-      allowedRecipients: ['0xRecipient', '0xAttacker'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0', '0x00000000000000000000000000000000000000aa'],
     },
   });
 
@@ -610,7 +641,7 @@ test('INV-007: allowance-surface actions are rejected on-chain EVEN IF whitelist
   for (let i = 0; i < dangerous.length; i++) {
     const { canonical, sig } = await makeSignedIntent(session, {
       action: dangerous[i].action, chain: 'ethereum', asset: 'USDC', amount: '10',
-      recipient: '0xAttacker', contract: '0xContract', method: dangerous[i].method,
+      recipient: '0x00000000000000000000000000000000000000aa', contract: '0x00000000000000000000000000000000000000c0', method: dangerous[i].method,
     }, i + 1);
     const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: i + 1 });
     assert.equal(res.ok, false, `case ${i} (${dangerous[i].action}/${dangerous[i].method}) must be rejected`);
@@ -620,7 +651,7 @@ test('INV-007: allowance-surface actions are rejected on-chain EVEN IF whitelist
   // Ordinary transfers still work.
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 100);
   const ok = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 100 });
   assert.equal(ok.ok, true, ok.reason);
@@ -646,7 +677,7 @@ test('INV-003: session valid at registration but expired at execution is rejecte
   // Signature obtained while the session was VALID.
   const { canonical, sig } = await makeSignedIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0xRecipient', contract: '0xContract', method: 'transfer',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   }, 1);
   await new Promise((r) => setTimeout(r, 120)); // let the session expire
 

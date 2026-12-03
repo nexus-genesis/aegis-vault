@@ -45,7 +45,7 @@ and conflating them is the most common integration mistake.
 | **Authority** | *What may this agent spend?* | **Spend Mandate** — this spec | `SmartAccount` session + this spec |
 | Decision | *May this payment proceed right now?* | tiered verdict + signed snapshot | `guardrail-x402` |
 | Evidence | *Can a third party dispute this later?* | AP2-shaped Payment Mandate + cosignature | `guardrail-ap2` |
-| Settlement | *Did the money actually move?* | tx receipt + `Executed` event | `SmartAccount` |
+| Settlement | *Did the money actually move?* | tx receipt + `Settled` (settlement) / `Validated` (validate-only) | `SmartAccount` |
 
 ```
 owner  --signs-->  Spend Mandate            (authority; this spec)
@@ -226,9 +226,21 @@ Signed by the **agent key**. 65-byte encoding as in §6.
 > is `intent.contract == mandate.asset`. Since v2 the contract enforces this
 > binding for settlement sessions: the signed `contractAddr` must parse to the
 > session's bound settlement token (`TokenMismatch`), so an owner-key compromise
-> can no longer silently redirect funds by changing the token. The `asset`
-> symbol label is still not bound on-chain; validators compare it against the
-> mandate.
+> can no longer silently redirect funds by changing the token. Binding is
+> one-shot (`SettlementAlreadyBound`) and requires exactly one allowed asset
+> (`AssetSetNotSingular`), so the signed `asset` label is pinned to the session's
+> single symbol; the token's own `symbol()` is still not queried on-chain.
+
+**On-chain events (v2.1).**
+
+| Event | Emitted when | Meaning |
+|---|---|---|
+| `SessionPolicy(sessionId, maxPerTx, maxDaily)` | `registerSession` | policy snapshot for audit |
+| `SessionWhitelist(sessionId, chains, assets, contracts, methods, recipients)` | `registerSession` | original strings; `contracts`/`recipients` are parsed addresses |
+| `Executed(sessionId, txId, amount)` | every successful execute | **policy passed only**, not proof of transfer |
+| `Validated(sessionId, txId, amount)` | validate-only session | no value moved |
+| `Settled(sessionId, txId, recipient, token, amount, received, measured)` | bound settlement session | a transfer was attempted; `received` is authoritative only when `measured == true` |
+| `SettlementEnabled(sessionId, token)` | `enableSettlement` | one-shot token binding |
 
 ---
 
@@ -274,9 +286,15 @@ Merchant-side, normative order. Any failure MUST reject.
 ### 8.3 Settlement
 
 - **S1.** Relayer submits `executeFromAgent(intent, signature)`.
-- **S2.** Require receipt `status == 1` and an `Executed(sessionId, txId, amount)`
-  event whose `amount` equals `intent.amount`.
-- **S3.** Receipt = `{txHash, blockNumber, sessionId, txId, amount}`.
+- **S2.** Require receipt `status == 1`. For a settlement session require
+  `Settled(sessionId, txId, recipient, token, amount, received, measured)` with
+  `amount == intent.amount`; use `received` only when `measured == true` and the
+  token implements a consistent `balanceOf` (fee-on-transfer tokens report the
+  net amount). When `measured == false`, `received` is the signed amount and
+  MUST be treated as unverified. For a validate-only session require
+  `Validated(sessionId, txId, amount)`. `Executed` alone proves policy approval,
+  not that money moved.
+- **S3.** Receipt = `{txHash, blockNumber, sessionId, txId, amount, token?, received?, measured?}`.
 
 The contract re-runs every check in §8.2 that can be evaluated on-chain against
 the signed bytes. A merchant that skips local checks still cannot be
@@ -348,7 +366,7 @@ Settlement receipts are returned in the response body:
 | `AUTH_OVER_LIMIT` | Above `maxPerTx` or `maxDaily`. |
 | `AUTH_REPLAY` | Nonce not greater than high-water mark. |
 | `SETTLE_FAILED` | Receipt `status == 0`. |
-| `SETTLE_TXID_MISMATCH` | `Executed` event does not match the authorization. |
+| `SETTLE_TXID_MISMATCH` | `Settled` event does not match the authorization. |
 
 ---
 

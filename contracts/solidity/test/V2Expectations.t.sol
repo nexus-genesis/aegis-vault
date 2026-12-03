@@ -65,9 +65,9 @@ contract V2ExpectationsTest is Test {
             maxDaily,
             _arr("ethereum"),
             _arr("USDC"),
-            _arr("0xContract"),
+            _arr("0x00000000000000000000000000000000000000c0"),
             _arr("transfer"),
-            _arr("0xRecipient")
+            _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 
@@ -87,8 +87,8 @@ contract V2ExpectationsTest is Test {
             chain: "ethereum",
             asset: "USDC",
             amount: amount,
-            recipient: "0xRecipient",
-            contractAddr: "0xContract",
+            recipient: "0x00000000000000000000000000000000000000b0",
+            contractAddr: "0x00000000000000000000000000000000000000c0",
             method: "transfer",
             nonce: nonce,
             agentId: "agent-1",
@@ -206,9 +206,9 @@ contract V2ExpectationsTest is Test {
             type(uint256).max,
             _arr("ethereum"),
             _arr("USDC"),
-            _arr("0xContract"),
+            _arr("0x00000000000000000000000000000000000000c0"),
             _arr("transfer"),
-            _arr("0xRecipient")
+            _arr("0x00000000000000000000000000000000000000b0")
         );
     }
 }

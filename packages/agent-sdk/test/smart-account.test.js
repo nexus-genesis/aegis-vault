@@ -44,7 +44,7 @@ test('createSmartAccountClient via SDK facade executes the full EVM flow', async
     issuedAt: now, expiresAt: now + 3600_000,
     whitelist: {
       allowedChains: ['ethereum'], allowedAssets: ['USDC'],
-      allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'],
+      allowedContracts: ['0x00000000000000000000000000000000000000a0'], allowedMethods: ['transfer'], allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
     },
     maxPerTx: '100', maxDaily: '500',
   });
@@ -54,7 +54,7 @@ test('createSmartAccountClient via SDK facade executes the full EVM flow', async
     session,
     intent: {
       action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-      recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+      recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
     },
     privateKeyHex: evmKey,
     claimedAmount: '25',
@@ -75,7 +75,7 @@ test('signSmartAccountIntent via SDK facade produces a valid self-verified signa
     session,
     intent: {
       action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-      recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
+      recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
     },
     privateKeyHex: evmKey,
     domain: DOMAIN,

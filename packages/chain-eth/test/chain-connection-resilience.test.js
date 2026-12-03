@@ -17,7 +17,7 @@ const PAYLOAD = {
   sessionId: '0x' + 'ab'.repeat(32),
   agentId: 'test-agent',
   action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-  recipient: '0xR', contract: '0xToken', method: 'transfer', nonce: '1',
+  recipient: '0xR', contract: '0x00000000000000000000000000000000000000a0', method: 'transfer', nonce: '1',
   sessionIssuedAt: String(Date.now() - 1000),
   sessionExpiresAt: String(Date.now() + 3600_000),
 };

@@ -181,7 +181,7 @@ contract SettlementTest is Test {
         acct.registerSession(
             badSid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 1000, 5000,
             _arr("ethereum"), _arr("USDC"), _arr(tokenStr), _arr("transfer"),
-            _arr("not-an-address") // whitelisted, but not parseable as an address
+            _arr(vm.toString(RECIPIENT)) // whitelist is address-typed since L-3
         );
         acct.enableSettlement(badSid, address(token));
         vm.stopPrank();
@@ -291,7 +291,7 @@ contract SettlementTest is Test {
         vm.startPrank(OWNER);
         acct.registerSession(
             sid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 1000, 5000,
-            _arr("ethereum"), _arr("USDC"), _arr("0xToken"), _arr("transfer"),
+            _arr("ethereum"), _arr("USDC"), _arr("0x00000000000000000000000000000000000000a0"), _arr("transfer"),
             _arr(vm.toString(RECIPIENT))
         );
         vm.expectRevert(SmartAccount.SettlementTokenNotContract.selector);

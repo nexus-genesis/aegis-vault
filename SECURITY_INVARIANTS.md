@@ -156,11 +156,12 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 
 - 对应：白皮书 §6.5。
 - 状态：**Implemented（链上强制，P0-5 + Sprint 2 Solidity 化）**。
-  - Smart Account（`packages/chain-eth/src/smart-account.js`）实现了 Emergency brake-only 语义：`emergencyKey` 仅可 `pause` / `revokeSession` / `emergencyReduceLimit`（只降不升）/ `freeze`；`resume` / `unfreeze` **仅 owner 可调用**（Emergency 无法撤销自己的刹车）；`executeFromAgent` 是唯一资金移动路径且只接受会话绑定的 Agent 公钥签名——Emergency key 无任何资产移动/提权路径。
+  - Smart Account（`packages/chain-eth/src/smart-account.js` 与 `contracts/solidity/src/SmartAccount.sol`）实现了 Emergency brake-only 语义：`emergencyKey` 仅可 `pause` / `revokeSession` / `emergencyReduceLimit`（只降不升）/ `freeze`；`resume` / `unfreeze` **仅 owner 可调用**（Emergency 无法撤销自己的刹车），且需等待 `RECOVERY_COOLDOWN`（1h）。`pause`/`freeze` 为 set-once，重复调用不会延长冷却。`executeFromAgent` 是唯一资金移动路径且只接受会话绑定的 Agent 公钥签名——Emergency key 无任何资产移动/提权路径。
+  - 钥匙轮换为两步 + 延迟：`transferOwnership` → `acceptOwnership`（24h），`changeEmergencyKey` → `acceptEmergencyKey`（1h）；期间 owner 或 emergency 可 `cancelOwnershipTransfer`。这阻止单笔交易换权，但不能救回已被完全控制的 owner 私钥（文档列为残余风险，建议 owner 使用多签）。
   - Sprint 2（Solidity 化）：`contracts/solidity/src/SmartAccount.sol` 同样实现 brake-only——`pause`/`freeze` 仅 `onlyEmergency`，`resume`/`unfreeze` 仅 `onlyOwner`（Emergency 无法解除自己的刹车，INV-006），`emergencyReduceLimit` 只降不升（提升即 `SelfEscalationRejected("raise-limit")`），且 Emergency key 不存在任何资金移动/执行路径。已测：`test_pause_emergency_only_INV006` / `test_resume_owner_only_INV006` / `test_freeze_emergency_only_INV006` / `test_emergency_reduce_only_INV006`。
 - 攻击路径测试矩阵：
   - Emergency 触发 transfer / withdraw → 拒绝（无执行路径，已测：emergency 签名不被任何会话接受）。
-  - Emergency 增加自身为 owner / 提高额度 → 拒绝（已测：emergencyReduceLimit 提升被拒；无 addOwner 路径）。
+  - Emergency 增加自身为 owner / 提高额度 → 拒绝（已测：emergencyReduceLimit 提升被拒；轮换只能两步发起 + 延迟接受，单笔交易无法换权）。
   - Emergency revoke session → 立即生效，且被撤销 Agent 无法撤销 revoke（已测：revoked 会话签名链上拒绝）。
   - Emergency 无法执行 arbitrary upgrade（已测：freeze 是 emergency 唯一"冻结"能力，升级/自提权无路径）。
   - Emergency 可 pause/freeze → Agent 执行立即停止（已测）；owner 才能恢复。
@@ -315,7 +316,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 
 ## 4. 验证方式（CI 集成）
 
-每条不变量对应一组自动化测试；正式包入口 `npm run test:release-packages` 覆盖 8 个正式发布包，验收口径：**所有攻击路径 fail closed**，且必须有可引用的测试/链上收据证据（`Architecture → Threat → Invariant → Control → Test → Evidence`）。
+每条不变量对应一组自动化测试；正式包入口 `npm run test:release-packages` 覆盖 12 个正式发布包，验收口径：**所有攻击路径 fail closed**，且必须有可引用的测试/链上收据证据（`Architecture → Threat → Invariant → Control → Test → Evidence`）。
 
 ### 4.1 测试入口映射（当前仓库）
 
@@ -326,7 +327,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 | INV-003 | `packages/agent-sdk/test/agent-sdk.test.js`、`packages/chain-eth/test/smart-account.test.js` | 过期会话载荷拒绝；无 expiry fail-closed；白名单违反拒绝；撤销会话拒绝 |
 | INV-004 | `packages/agent-keys/test/session-narrowing.test.js`、`packages/agent-keys/test/session.test.js` | narrowSession 单调缩窄（空白名单/跨 agentId/超上限/晚过期均拒绝）；verifySessionSignature 先于 scope 检查 |
 | INV-005 | `packages/chain-eth/test/smart-account.test.js` | 自提权 action（addOwner/upgrade/grantRole 等 9+ 类）即使签名有效也链上拒绝 |
-| INV-006 | `packages/chain-eth/test/smart-account.test.js` | Emergency 仅可 pause/revoke/reduce(只降)/freeze；resume/unfreeze 仅 owner；无资产移动路径 |
+| INV-006 | `packages/chain-eth/test/smart-account.test.js`、`contracts/solidity/test/V21Expectations.t.sol` | Emergency 仅可 pause/revoke/reduce(只降)/freeze；resume/unfreeze 仅 owner 且 1h 冷却；set-once；轮换两步 + 延迟；无资产移动路径 |
 | INV-007 | `packages/chain-eth/test/smart-account.test.js`、`mcp-server/test/mcp-smart-account-sim-policy.test.js`、`mcp-server/test/mcp-smart-account.test.js` | 单笔≤maxPerTx、日累计、账户级独立上限、nonce 签入载荷且单次有效、allowance 面拒绝、estimateMaxLoss 可量化；`requiresSimulation` 只收紧不放宽；`maxDaily` 预留制累计；gate 恒开（preview-first sole path） |
 | INV-007（多实例） | `mcp-server/test/smart-account-distributed.test.js`、`mcp-server/test/relayer-coordinator.test.js` | arm 跨实例 LWW + digest 匹配放行/异 digest 拦截；并发 state union 不丢；不变量冲突 STATE_CONFIG_CONFLICT；双实例并发 20 nonce 全局唯一 + 租约 instanceId 归因；对账去重（recordTx digest 写穿 → isAlreadyLanded 命中）；链上重同步 syncAtLeast 只升不降 |
 | INV-008 | `packages/agent-keys/test/*`、`mcp-server/test/mcp-smart-account-t2.test.js`、`mcp-server/test/mcp-smart-account-smoke.test.js`、`mcp-server/test/relayer-operations.test.js` | PolicyTimelock 通知/撤销；audit schema 校验；policy_change 指纹审计；relayer attempts/retried/reconciled 进审计（对账不重发） |

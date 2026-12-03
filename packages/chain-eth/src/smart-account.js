@@ -87,6 +87,8 @@ export const BUCKET_MS = 60 * 60 * 1000;
 export const BUCKET_COUNT = 25;
 const WINDOW_BUCKETS = 24;
 const MAX_UINT256 = (1n << 256n) - 1n;
+/** Brake-lift delay, mirrors SmartAccount.RECOVERY_COOLDOWN (1h). */
+const RECOVERY_COOLDOWN_MS = 60 * 60 * 1000;
 
 /**
  * Actions that would escalate an account's own authority. Rejected on-chain
@@ -151,9 +153,18 @@ export const ALLOWANCE_SURFACE_ACTIONS = new Set([
  * Account. Keep the two in lock-step — the sync script + deny-list tests
  * enforce it.
  */
-export function normalizeAction(action) {
-  if (typeof action !== 'string') return '';
-  return action.replace(/[\s_-]+/g, '').toLowerCase();
+export function normalizeAction(action, field = 'action') {
+  if (typeof action !== 'string' || action.length === 0) {
+    throw new Error(`EmptyAction(${field})`);
+  }
+  // L-4: reject anything outside ASCII instead of letting JS's Unicode-aware
+  // \s strip a look-alike (NBSP / BOM / KELVIN) that the contract would keep.
+  if (/[^\x00-\x7F]/.test(action)) {
+    throw new Error(`NonAsciiAction(${field})`);
+  }
+  const out = action.replace(/[\s_-]+/g, '').toLowerCase();
+  if (out.length === 0) throw new Error(`EmptyAction(${field})`); // all separators
+  return out;
 }
 
 /**
@@ -236,7 +247,9 @@ export class SmartAccount {
     this.domain = domain ?? null;
     this.accountId = keccakAddress(`${owner}/${emergencyKey}`);
     this.frozen = false;
+    this.frozenAt = 0;
     this.paused = false;
+    this.pausedAt = 0;
     /** @type {Map<string, object>} sessionId -> session record */
     this.sessions = new Map();
     // Rolling cumulative spend accounting (account-level), whole 1h buckets.
@@ -399,6 +412,13 @@ export class SmartAccount {
     if (!ceilings.valid) return { ok: false, reason: `invalid session ceilings: ${ceilings.reason}` };
     const sessPolicy = ceilings.policy;
 
+    let normalizedWhitelist;
+    try {
+      normalizedWhitelist = normalizeWhitelist(whitelist);
+    } catch (e) {
+      return { ok: false, reason: e.message };
+    }
+
     this.sessions.set(sessionId, {
       sessionId,
       agentId,
@@ -408,7 +428,7 @@ export class SmartAccount {
       agentEvmAddress: agentEvmAddress || null,
       issuedAt: issued,
       expiresAt: expires,
-      whitelist: normalizeWhitelist(whitelist),
+      whitelist: normalizedWhitelist,
       maxPerTx: sessPolicy.maxPerTx,
       maxDaily: sessPolicy.maxDaily,
       status: 'active',
@@ -433,33 +453,47 @@ export class SmartAccount {
     return { ok: true, sessionId, revokedBy: by };
   }
 
-  /** Pause agent executions (owner or emergency). Brake-only. */
+  /** Pause agent executions (emergency only, mirrors the contract/INV-006). */
   pause({ by }) {
-    if (by !== this.owner && by !== this.emergencyKey) {
-      return { ok: false, reason: 'pause: caller is neither owner nor emergency key' };
+    if (by !== this.emergencyKey) {
+      return { ok: false, reason: 'pause: emergency key only (INV-006)' };
     }
-    this.paused = true;
+    if (!this.paused) {
+      this.paused = true;
+      this.pausedAt = Date.now();
+    }
     return { ok: true, paused: true };
   }
 
-  /** Resume agent executions. OWNER ONLY (emergency is brake-only, INV-006). */
-  resume({ by }) {
+  /** Resume agent executions. OWNER ONLY, after RECOVERY_COOLDOWN (INV-006). */
+  resume({ by, now = Date.now() }) {
     if (by !== this.owner) return { ok: false, reason: 'resume: only the owner may resume (emergency is brake-only, INV-006)' };
+    if (!this.paused) return { ok: false, reason: 'resume: account is not paused' };
+    const readyAt = this.pausedAt + RECOVERY_COOLDOWN_MS;
+    if (now < readyAt) return { ok: false, reason: `resume: cooldown active until ${readyAt}`, readyAt };
     this.paused = false;
+    this.pausedAt = 0;
     return { ok: true, paused: false };
   }
 
-  /** Freeze the account permanently (emergency only). */
+  /** Freeze the account (emergency only). Set-once per episode. */
   freeze({ by }) {
     if (by !== this.emergencyKey) return { ok: false, reason: 'freeze: emergency key only (INV-006)' };
-    this.frozen = true;
+    if (!this.frozen) {
+      this.frozen = true;
+      this.frozenAt = Date.now();
+    }
     return { ok: true, frozen: true };
   }
 
-  /** Unfreeze (owner only — emergency cannot unfreeze its own brake). */
-  unfreeze({ by }) {
+  /** Unfreeze (owner only, after RECOVERY_COOLDOWN). */
+  unfreeze({ by, now = Date.now() }) {
     if (by !== this.owner) return { ok: false, reason: 'unfreeze: only the owner may unfreeze' };
+    if (!this.frozen) return { ok: false, reason: 'unfreeze: account is not frozen' };
+    const readyAt = this.frozenAt + RECOVERY_COOLDOWN_MS;
+    if (now < readyAt) return { ok: false, reason: `unfreeze: cooldown active until ${readyAt}`, readyAt };
     this.frozen = false;
+    this.frozenAt = 0;
     return { ok: true, frozen: false };
   }
 
@@ -551,8 +585,14 @@ export class SmartAccount {
     //    owner's whitelist names them. BOTH the action and the method are
     //    checked — a payload like {action:'transfer', method:'approve'} must
     //    not slip through either set.
-    const actionNorm = normalizeAction(payload.action);
-    const methodNorm = normalizeAction(payload.method);
+    let actionNorm;
+    let methodNorm;
+    try {
+      actionNorm = normalizeAction(payload.action, 'action');
+      methodNorm = normalizeAction(payload.method, 'method');
+    } catch (e) {
+      return { ok: false, reason: `${e.message} (INV-005)` };
+    }
     if (SELF_ESCALATION_ACTIONS.has(actionNorm) || SELF_ESCALATION_ACTIONS.has(methodNorm)) {
       return { ok: false, reason: `action "${payload.action}" / method "${payload.method}" is a self-escalation and is rejected on-chain (INV-005)` };
     }
@@ -562,6 +602,16 @@ export class SmartAccount {
 
     // 5. Whitelist re-enforcement (INV-003, chain-side). Undefined dimensions
     //    are not constrained (owner's choice); defined ones are enforced.
+    //    contracts/recipients are address-typed (L-3), so both sides are
+    //    parsed before comparison (casing / 0X / EIP-55 no longer diverge).
+    let contractAddr;
+    let recipientAddr;
+    try {
+      contractAddr = parseAddressString(payload.contract, 'contract');
+      recipientAddr = parseAddressString(payload.recipient, 'recipient');
+    } catch (e) {
+      return { ok: false, reason: `${e.message} (INV-003)` };
+    }
     const wl = s.whitelist;
     if (wl.allowedChains && !wl.allowedChains.includes(payload.chain)) {
       return { ok: false, reason: `chain ${payload.chain} not allowed by session whitelist (INV-003)` };
@@ -569,13 +619,13 @@ export class SmartAccount {
     if (wl.allowedAssets && !wl.allowedAssets.includes(payload.asset)) {
       return { ok: false, reason: `asset ${payload.asset} not allowed by session whitelist (INV-003)` };
     }
-    if (wl.allowedContracts && !wl.allowedContracts.includes(payload.contract)) {
+    if (wl.allowedContracts && !wl.allowedContracts.includes(contractAddr)) {
       return { ok: false, reason: `contract ${payload.contract} not allowed by session whitelist (INV-003)` };
     }
     if (wl.allowedMethods && !wl.allowedMethods.includes(payload.method)) {
       return { ok: false, reason: `method ${payload.method} not allowed by session whitelist (INV-003)` };
     }
-    if (wl.allowedRecipients && !wl.allowedRecipients.includes(payload.recipient)) {
+    if (wl.allowedRecipients && !wl.allowedRecipients.includes(recipientAddr)) {
       return { ok: false, reason: `recipient ${payload.recipient} not allowed by session whitelist (INV-003)` };
     }
 
@@ -754,6 +804,13 @@ export class SmartAccount {
   // ─── Internal ───────────────────────────────────────────────────────────
 }
 
+function parseAddressString(value, field) {
+  if (typeof value !== 'string' || !/^0[xX][0-9a-fA-F]{40}$/.test(value)) {
+    throw new Error(`InvalidAddress(${field}): ${String(value)}`);
+  }
+  return value.toLowerCase();
+}
+
 function normalizeWhitelist(whitelist) {
   const w = whitelist || {};
   const arr = (k) => {
@@ -761,12 +818,16 @@ function normalizeWhitelist(whitelist) {
     if (v === undefined || v === null) return undefined;
     return Array.isArray(v) ? v : [v];
   };
+  const addrArr = (k) => {
+    const v = arr(k);
+    return v === undefined ? undefined : v.map((x) => parseAddressString(x, k));
+  };
   return {
     allowedChains: arr('allowedChains'),
     allowedAssets: arr('allowedAssets'),
-    allowedContracts: arr('allowedContracts'),
+    allowedContracts: addrArr('allowedContracts'),
     allowedMethods: arr('allowedMethods'),
-    allowedRecipients: arr('allowedRecipients'),
+    allowedRecipients: addrArr('allowedRecipients'),
   };
 }
 

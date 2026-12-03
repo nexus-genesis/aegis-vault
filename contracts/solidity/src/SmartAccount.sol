@@ -64,9 +64,9 @@ contract SmartAccount {
     struct Whitelist {
         bytes32[] chains;
         bytes32[] assets;
-        bytes32[] contracts;
+        address[] contracts;   // parsed addresses (L-3): no raw-string semantics
         bytes32[] methods;
-        bytes32[] recipients;
+        address[] recipients;  // parsed addresses (L-3)
     }
 
     /**
@@ -93,8 +93,14 @@ contract SmartAccount {
     address public owner;
     address public emergencyKey;
     bool public paused;
+    uint64 public pausedAt;   // set-once: when the current pause started
     bool public frozen;
-    uint256 public accountMaxDaily; // account-wide cumulative ceiling (INV-007)
+    uint64 public frozenAt;   // set-once: when the current freeze started
+    uint256 public immutable accountMaxDaily; // account-wide cumulative ceiling (INV-007)
+    address public pendingOwner;
+    uint64 public ownerChangeAt;
+    address public pendingEmergencyKey;
+    uint64 public emergencyChangeAt;
 
     // ── Rolling spend accounting: whole-bucket counting (v2) ─────────────
     // The daily ceiling is enforced over a ring of 1h buckets. A bucket that
@@ -103,6 +109,12 @@ contract SmartAccount {
     // Cost: a steady spender can use 24/25 (96%) of the nominal quota.
     uint256 public constant BUCKET_SIZE = 1 hours;
     uint256 public constant BUCKET_COUNT = 25; // 24h of history + current bucket
+    // Brake-lift delay: a pause/freeze cannot be undone in the same block.
+    uint256 public constant RECOVERY_COOLDOWN = 1 hours;
+    // Two-step key rotation delays (accept must wait, so a stolen key cannot
+    // silently swap the account's authority in one transaction).
+    uint256 public constant OWNER_ROTATION_DELAY = 24 hours;
+    uint256 public constant EMERGENCY_ROTATION_DELAY = 1 hours;
 
     struct BucketRing {
         uint256[BUCKET_COUNT] spent;
@@ -141,6 +153,35 @@ contract SmartAccount {
     event Unfrozen(address by);
     event LimitReduced(bytes32 indexed sessionId, uint256 newMaxPerTx, uint256 newMaxDaily);
     event SettlementEnabled(bytes32 indexed sessionId, address indexed token);
+    event OwnershipTransferStarted(
+        address indexed currentOwner, address indexed pendingOwner, uint256 readyAt
+    );
+    event OwnershipTransferred(address indexed newOwner);
+    event OwnershipTransferCancelled(address by);
+    event EmergencyKeyChangeStarted(
+        address indexed currentKey, address indexed pendingKey, uint256 readyAt
+    );
+    event EmergencyKeyChanged(address indexed newKey);
+    event EmergencyKeyChangeCancelled(address by);
+    event SessionPolicy(bytes32 indexed sessionId, uint256 maxPerTx, uint256 maxDaily);
+    event SessionWhitelist(
+        bytes32 indexed sessionId,
+        string[] chains,
+        string[] assets,
+        address[] contracts,
+        string[] methods,
+        address[] recipients
+    );
+    event Validated(bytes32 indexed sessionId, bytes32 indexed txId, uint256 amount);
+    event Settled(
+        bytes32 indexed sessionId,
+        bytes32 indexed txId,
+        address indexed recipient,
+        address token,
+        uint256 amount,
+        uint256 received,
+        bool measured
+    );
 
     // ── Errors ────────────────────────────────────────────────────────────
     error NotOwner(address caller);
@@ -168,12 +209,20 @@ contract SmartAccount {
     error TokenMismatch();
     error InvalidAgent();
     error ZeroAmount();
+    error NotAuthorized(address caller);
+    error InvalidAddress(string field);
+    error InvalidWhitelistAddress(string entry);
+    error SettlementAlreadyBound();
+    error AssetSetNotSingular();
+    error CooldownActive(uint256 readyAt);
+    error NotPaused();
+    error NotFrozen();
 
     // ── Constructor ───────────────────────────────────────────────────────
     constructor(address _owner, address _emergencyKey, uint256 _accountMaxDaily) {
         if (_owner == address(0)) revert NotOwner(address(0));
         if (_emergencyKey == address(0)) revert NotEmergency(address(0));
-        if (_accountMaxDaily == 0) revert NoAccountCeiling(); // fail-closed: no unbounded account (INV-007)
+        if (_accountMaxDaily == 0 || _accountMaxDaily == type(uint256).max) revert NoAccountCeiling(); // fail-closed: no unbounded account (INV-007)
         owner = _owner;
         emergencyKey = _emergencyKey;
         accountMaxDaily = _accountMaxDaily;
@@ -186,6 +235,12 @@ contract SmartAccount {
     }
     modifier onlyEmergency() {
         if (msg.sender != emergencyKey) revert NotEmergency(msg.sender);
+        _;
+    }
+    /// Revoking a session is a brake, so the emergency key may do it too
+    /// (INV-006); registering or resuming stays owner-only.
+    modifier onlyOwnerOrEmergency() {
+        if (msg.sender != owner && msg.sender != emergencyKey) revert NotAuthorized(msg.sender);
         _;
     }
     modifier notPaused() {
@@ -248,30 +303,41 @@ contract SmartAccount {
             maxDaily: maxDaily,
             revoked: false
         });
-        whitelists[sessionId] = Whitelist({
-            chains: _toHashed(allowedChains),
-            assets: _toHashed(allowedAssets),
-            contracts: _toHashed(allowedContracts),
-            methods: _toHashed(allowedMethods),
-            recipients: _toHashed(allowedRecipients)
-        });
+        address[] memory contractAddrs = _toAddressList(allowedContracts);
+        address[] memory recipientAddrs = _toAddressList(allowedRecipients);
+        Whitelist storage w = whitelists[sessionId];
+        w.chains = _toHashed(allowedChains);
+        w.assets = _toHashed(allowedAssets);
+        w.contracts = contractAddrs;
+        w.methods = _toHashed(allowedMethods);
+        w.recipients = recipientAddrs;
         emit SessionRegistered(sessionId, agentId, agentEvmAddress);
+        emit SessionPolicy(sessionId, maxPerTx, maxDaily);
+        emit SessionWhitelist(
+            sessionId, allowedChains, allowedAssets, contractAddrs, allowedMethods, recipientAddrs
+        );
     }
 
-    function revokeSession(bytes32 sessionId) external onlyOwner {
+    function revokeSession(bytes32 sessionId) external onlyOwnerOrEmergency {
         sessions[sessionId].revoked = true;
         emit SessionRevoked(sessionId);
     }
 
     /**
-     * Bind a settlement token to a session (owner only). Once bound, every
-     * successful executeFromAgent for that session moves `amount` of this
+     * Bind a settlement token to a session (owner only, one-shot). Once bound,
+     * every successful executeFromAgent for that session moves `amount` of this
      * ERC-20 from this account to the intent's recipient. Sessions without a
-     * bound token keep the original validate-only behaviour, so policy-only
-     * sessions and existing deployments are unaffected.
+     * bound token keep the original validate-only behaviour.
+     *
+     * One-shot + single-asset: re-binding would let the token change while the
+     * session's asset label stayed the same (M-3), and a multi-asset whitelist
+     * cannot pin `intent.asset` to the token. To change either, revoke and
+     * register a new session.
      */
     function enableSettlement(bytes32 sessionId, address token) external onlyOwner notFrozen {
         if (sessions[sessionId].agentEvmAddress == address(0)) revert NotRegistered(sessionId);
+        if (settlementToken[sessionId] != address(0)) revert SettlementAlreadyBound();
+        if (whitelists[sessionId].assets.length != 1) revert AssetSetNotSingular();
         if (token == address(0)) revert SettlementTokenZero();
         if (token.code.length == 0) revert SettlementTokenNotContract();
         settlementToken[sessionId] = token;
@@ -279,14 +345,100 @@ contract SmartAccount {
     }
 
     // ── EMERGENCY (brake-only, INV-006) ──────────────────────────────────
-    function pause() external onlyEmergency { paused = true; emit Paused(msg.sender); }
-    function freeze() external onlyEmergency { frozen = true; emit Frozen(msg.sender); }
 
-    /** Resume execution. OWNER ONLY — emergency is brake-only (INV-006). */
-    function resume() external onlyOwner { paused = false; emit Resumed(msg.sender); }
+    /**
+     * Brake entry points. Timestamps are set-once per brake episode: calling
+     * freeze() again while frozen does NOT extend the cooldown, so a leaked
+     * emergency key cannot keep the owner locked out forever.
+     */
+    function pause() external onlyEmergency {
+        if (!paused) {
+            paused = true;
+            pausedAt = uint64(block.timestamp);
+            emit Paused(msg.sender);
+        }
+    }
 
-    /** Unfreeze. OWNER ONLY — emergency cannot lift its own brake (INV-006). */
-    function unfreeze() external onlyOwner { frozen = false; emit Unfrozen(msg.sender); }
+    function freeze() external onlyEmergency {
+        if (!frozen) {
+            frozen = true;
+            frozenAt = uint64(block.timestamp);
+            emit Frozen(msg.sender);
+        }
+    }
+
+    /** Resume execution. OWNER ONLY, after RECOVERY_COOLDOWN (INV-006). */
+    function resume() external onlyOwner {
+        if (!paused) revert NotPaused();
+        uint256 readyAt = uint256(pausedAt) + RECOVERY_COOLDOWN;
+        if (block.timestamp < readyAt) revert CooldownActive(readyAt);
+        paused = false;
+        pausedAt = 0;
+        emit Resumed(msg.sender);
+    }
+
+    /** Unfreeze. OWNER ONLY, after RECOVERY_COOLDOWN (INV-006). */
+    function unfreeze() external onlyOwner {
+        if (!frozen) revert NotFrozen();
+        uint256 readyAt = uint256(frozenAt) + RECOVERY_COOLDOWN;
+        if (block.timestamp < readyAt) revert CooldownActive(readyAt);
+        frozen = false;
+        frozenAt = 0;
+        emit Unfrozen(msg.sender);
+    }
+
+    // ── KEY ROTATION (two-step + delay) ──────────────────────────────────
+    // A single transaction can never swap authority: the new key must accept
+    // after the delay, and the emergency key may cancel a pending ownership
+    // transfer (brake against a stolen owner key). NOTE: this enables planned
+    // rotation and blocks one-shot takeover; it cannot recover an account
+    // whose owner key is already fully controlled by an attacker.
+
+    function transferOwnership(address newOwner) external onlyOwner {
+        if (newOwner == address(0)) revert NotOwner(address(0));
+        uint64 readyAt = uint64(block.timestamp + OWNER_ROTATION_DELAY);
+        pendingOwner = newOwner;
+        ownerChangeAt = readyAt;
+        emit OwnershipTransferStarted(owner, newOwner, readyAt);
+    }
+
+    function cancelOwnershipTransfer() external onlyOwnerOrEmergency {
+        pendingOwner = address(0);
+        ownerChangeAt = 0;
+        emit OwnershipTransferCancelled(msg.sender);
+    }
+
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert NotAuthorized(msg.sender);
+        if (block.timestamp < ownerChangeAt) revert CooldownActive(ownerChangeAt);
+        owner = pendingOwner;
+        pendingOwner = address(0);
+        ownerChangeAt = 0;
+        emit OwnershipTransferred(owner);
+    }
+
+    function changeEmergencyKey(address newKey) external onlyOwner {
+        if (newKey == address(0)) revert NotEmergency(address(0));
+        uint64 readyAt = uint64(block.timestamp + EMERGENCY_ROTATION_DELAY);
+        pendingEmergencyKey = newKey;
+        emergencyChangeAt = readyAt;
+        emit EmergencyKeyChangeStarted(emergencyKey, newKey, readyAt);
+    }
+
+    function cancelEmergencyKeyChange() external onlyOwner {
+        pendingEmergencyKey = address(0);
+        emergencyChangeAt = 0;
+        emit EmergencyKeyChangeCancelled(msg.sender);
+    }
+
+    function acceptEmergencyKey() external {
+        if (msg.sender != pendingEmergencyKey) revert NotEmergency(msg.sender);
+        if (block.timestamp < emergencyChangeAt) revert CooldownActive(emergencyChangeAt);
+        emergencyKey = pendingEmergencyKey;
+        pendingEmergencyKey = address(0);
+        emergencyChangeAt = 0;
+        emit EmergencyKeyChanged(emergencyKey);
+    }
 
     /**
      * Emergency may only REDUCE limits — never raise (INV-006). Reducing to 0
@@ -346,20 +498,27 @@ contract SmartAccount {
         if (_isSelfEscalation(intent.action, intent.method)) revert SelfEscalationRejected(intent.action);
         if (_touchesAllowanceSurface(intent.action, intent.method)) revert AllowanceSurfaceRejected(intent.action);
 
-        // 5. Whitelists (INV-003)
+        // 5. Whitelists (INV-003). The address dimensions are compared as
+        //    parsed addresses (L-3): a malformed value is a hard failure, so
+        //    "0xToken"-style labels cannot slip past a raw-string list.
+        //    String dimensions keep their hashed form.
+        address contractAddr = _parseAddress(intent.contractAddr);
+        if (contractAddr == address(0)) revert InvalidAddress("contract");
+        address recipient = _parseAddress(intent.recipient);
+        if (recipient == address(0)) revert InvalidRecipient();
+
         Whitelist storage w = whitelists[intent.sessionId];
         if (!_inList(w.chains, intent.chain)) revert WhitelistViolation("chain");
         if (!_inList(w.assets, intent.asset)) revert WhitelistViolation("asset");
-        if (!_inList(w.contracts, intent.contractAddr)) revert WhitelistViolation("contract");
+        if (!_inAddressList(w.contracts, contractAddr)) revert WhitelistViolation("contract");
         if (!_inList(w.methods, intent.method)) revert WhitelistViolation("method");
-        if (!_inList(w.recipients, intent.recipient)) revert WhitelistViolation("recipient");
+        if (!_inAddressList(w.recipients, recipient)) revert WhitelistViolation("recipient");
 
         // 5b. Settlement-token binding (spec §7: contractAddr is the settlement
-        //     token address and must equal the bound token). A malformed value
-        //     parses to address(0) != token, so this is fail-closed. Sessions
-        //     without a bound token (validate-only) skip the check.
+        //     token address and must equal the bound token). Both sides are
+        //     parsed addresses now, so casing/EIP-55 can no longer diverge.
         address token = settlementToken[intent.sessionId];
-        if (token != address(0) && _parseAddress(intent.contractAddr) != token) revert TokenMismatch();
+        if (token != address(0) && contractAddr != token) revert TokenMismatch();
 
         // 6. Per-tx ceiling (INV-007). 0 is a hard stop: no amount > 0 passes.
         uint256 amount = intent.amount;
@@ -391,12 +550,21 @@ contract SmartAccount {
         //    the fields that were signed, so the amount here is the signed one.
         txId = keccak256(abi.encodePacked(intent.sessionId, intent.nonce));
         if (token != address(0)) {
-            address to = _parseAddress(intent.recipient);
-            if (to == address(0)) revert InvalidRecipient();
             // A bound token must be a contract; an EOA would make `call`
             // succeed with empty returndata and fake a settlement (M-2).
             if (token.code.length == 0) revert SettlementTokenNotContract();
-            _safeTransfer(token, to, amount);
+            (bool okBefore, uint256 before) = _tryBalanceOf(token, recipient);
+            _safeTransfer(token, recipient, amount);
+            (bool okAfter, uint256 afterBal) = _tryBalanceOf(token, recipient);
+            // balanceOf is the token's own claim: only a consistent read is
+            // "measured". Revert / garbage / a shrinking balance falls back to
+            // the signed amount and is explicitly marked unverified.
+            bool measured = okBefore && okAfter && afterBal >= before;
+            uint256 received = measured ? afterBal - before : amount;
+            emit Settled(intent.sessionId, txId, recipient, token, amount, received, measured);
+        } else {
+            // Validate-only: policy passed, but no value moved.
+            emit Validated(intent.sessionId, txId, amount);
         }
         emit Executed(intent.sessionId, txId, amount);
     }
@@ -441,6 +609,27 @@ contract SmartAccount {
     /** Whole-bucket session spend counted against the last 24h (v2 window). */
     function sessionSpentThisWindow(bytes32 sessionId) external view returns (uint256) {
         return _windowSpent(_sessionRings[sessionId], _currentEpoch());
+    }
+
+    /**
+     * Registered whitelist. String dimensions are the stored hashes (membership
+     * can be checked by hashing a candidate); the address dimensions are
+     * returned as parsed addresses (L-3). For the original strings, index the
+     * SessionWhitelist event emitted at registration.
+     */
+    function sessionWhitelist(bytes32 sessionId)
+        external
+        view
+        returns (
+            bytes32[] memory chains,
+            bytes32[] memory assets,
+            address[] memory contracts,
+            bytes32[] memory methods,
+            address[] memory recipients
+        )
+    {
+        Whitelist storage w = whitelists[sessionId];
+        return (w.chains, w.assets, w.contracts, w.methods, w.recipients);
     }
 
     /** EIP-712 domain separator for THIS chain + THIS account. */
@@ -514,13 +703,13 @@ contract SmartAccount {
     }
 
     function _isSelfEscalation(string calldata action, string calldata method) internal pure returns (bool) {
-        return DenyList.isSelfEscalation(keccak256(DenyList.normalize(action)))
-            || DenyList.isSelfEscalation(keccak256(DenyList.normalize(method)));
+        return DenyList.isSelfEscalation(keccak256(DenyList.normalize(action, "action")))
+            || DenyList.isSelfEscalation(keccak256(DenyList.normalize(method, "method")));
     }
 
     function _touchesAllowanceSurface(string calldata action, string calldata method) internal pure returns (bool) {
-        return DenyList.isAllowanceSurface(keccak256(DenyList.normalize(action)))
-            || DenyList.isAllowanceSurface(keccak256(DenyList.normalize(method)));
+        return DenyList.isAllowanceSurface(keccak256(DenyList.normalize(action, "action")))
+            || DenyList.isAllowanceSurface(keccak256(DenyList.normalize(method, "method")));
     }
 
     /**
@@ -559,9 +748,41 @@ contract SmartAccount {
         return 0xff; // invalid
     }
 
-    function _toHashed(string[] calldata arr) internal pure returns (bytes32[] memory) {        bytes32[] memory out = new bytes32[](arr.length);
+    function _toHashed(string[] calldata arr) internal pure returns (bytes32[] memory) {
+        bytes32[] memory out = new bytes32[](arr.length);
         for (uint256 i = 0; i < arr.length; i++) out[i] = keccak256(bytes(arr[i]));
         return out;
+    }
+
+    /// Parse the address dimensions at registration (L-3). A malformed entry is
+    /// rejected outright instead of being stored as a raw-string hash, so the
+    /// on-chain list and the execution-time comparison share one semantic.
+    function _toAddressList(string[] calldata arr) internal pure returns (address[] memory out) {
+        out = new address[](arr.length);
+        for (uint256 i = 0; i < arr.length; i++) {
+            address a = _parseAddress(arr[i]);
+            if (a == address(0)) revert InvalidWhitelistAddress(arr[i]);
+            out[i] = a;
+        }
+    }
+
+    function _inAddressList(address[] storage list, address value) internal view returns (bool) {
+        if (list.length == 0) return true; // empty whitelist = unrestricted
+        for (uint256 i = 0; i < list.length; i++) if (list[i] == value) return true;
+        return false;
+    }
+
+    /**
+     * best-effort balanceOf: a token may revert, return garbage, or be an EOA.
+     * Only a well-formed 32-byte return counts as "measured"; the caller must
+     * treat `ok == false` as unverified rather than failing the settlement.
+     */
+    function _tryBalanceOf(address token, address who) internal view returns (bool ok, uint256 bal) {
+        (bool success, bytes memory ret) =
+            token.staticcall(abi.encodeWithSelector(0x70a08231, who)); // balanceOf(address)
+        if (!success || ret.length < 32) return (false, 0);
+        bal = abi.decode(ret, (uint256));
+        return (true, bal);
     }
 
     function _inList(bytes32[] storage list, string calldata value) internal view returns (bool) {

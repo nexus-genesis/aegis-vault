@@ -34,7 +34,7 @@ async function main() {
   console.log('■ 2. 创建 Session Key（五维权限）');
   const session = createSessionKey(privateKey, {
     agentId: 'demo-agent',
-    allowedContracts: ['0xTokenSwap', '0xStakingPool'],
+    allowedContracts: ['0x00000000000000000000000000000000000000a0Swap', '0xStakingPool'],
     allowedMethods: ['swap', 'stake', 'unstake'],
     allowedChains: ['ethereum'],
     maxPerTx: '50',
@@ -54,7 +54,7 @@ async function main() {
   console.log('\n■ 4. 派生窄权限 Session（只降不升）');
   const subTask = narrowSession(session, {
     agentId: 'demo-agent',
-    allowedContracts: ['0xTokenSwap'],
+    allowedContracts: ['0x00000000000000000000000000000000000000a0Swap'],
     allowedMethods: ['swap'],
     maxPerTx: '10',
     ttl: 60 * 60 * 1000,
@@ -66,9 +66,9 @@ async function main() {
   // ─── 5. Access Control Check ───────────────────────────────
   console.log('\n■ 5. 权限校验');
   const tests = [
-    { contract: '0xTokenSwap', method: 'swap', amount: '5', label: '允许的合约+方法+额度' },
+    { contract: '0x00000000000000000000000000000000000000a0Swap', method: 'swap', amount: '5', label: '允许的合约+方法+额度' },
     { contract: '0xUnknown', method: 'swap', amount: '5', label: '未授权的合约' },
-    { contract: '0xTokenSwap', method: 'swap', amount: '15', label: '超额（15 > 10）' },
+    { contract: '0x00000000000000000000000000000000000000a0Swap', method: 'swap', amount: '15', label: '超额（15 > 10）' },
   ];
   for (const t of tests) {
     const result = checkSessionAccess(subTask, t);

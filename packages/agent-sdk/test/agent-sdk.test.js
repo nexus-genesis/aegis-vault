@@ -143,7 +143,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
   const issuer = await PQCWallet.generate();
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -164,12 +164,12 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     issuerPublicKey: issuer.publicKey,
     intent: {
       action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '50',
-      recipient: '0x1', contract: '0xContract', method: 'transfer',
+      recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
     },
   });
   const canonical = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '50',
-    recipient: '0x1', contract: '0xContract', method: 'transfer',
+    recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   // P0-4: the signature binds the DECODABLE canonical payload (not a hash).
   assert.equal(await wallet.verify(JSON.stringify(canonical), sig), true);
@@ -179,7 +179,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     signAgentAsset({ wallet,
       session,
       issuerPublicKey: issuer.publicKey,
-      intent: { action: 'transfer', chain: 'ethereum', amount: '501', contract: '0xContract', method: 'transfer' },
+      intent: { action: 'transfer', chain: 'ethereum', amount: '501', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
     }),
     /denied/
   );
@@ -200,7 +200,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     signAgentAsset({ wallet,
       session: forged,
       issuerPublicKey: issuer.publicKey,
-      intent: { action: 'transfer', chain: 'ethereum', amount: '50', contract: '0xContract', method: 'transfer' },
+      intent: { action: 'transfer', chain: 'ethereum', amount: '50', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
     }),
     /signature invalid/
   );
@@ -209,7 +209,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
   await assert.rejects(
     signAgentAsset({ wallet,
       session,
-      intent: { action: 'transfer', chain: 'ethereum', amount: '50', contract: '0xContract', method: 'transfer' },
+      intent: { action: 'transfer', chain: 'ethereum', amount: '50', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
     }),
     /issuerPublicKey/
   );
@@ -219,7 +219,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     signAgentAsset({ wallet,
       session,
       issuerPublicKey: issuer.publicKey,
-      intent: { action: 'transfer', chain: 'ethereum', amount: '10', contract: '0xContract', method: 'approve' },
+      intent: { action: 'transfer', chain: 'ethereum', amount: '10', contract: '0x00000000000000000000000000000000000000c0', method: 'approve' },
     }),
     /denied/
   );
@@ -229,7 +229,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     signAgentAsset({ wallet,
       session,
       issuerPublicKey: issuer.publicKey,
-      intent: { action: 'transfer', chain: 'solana', amount: '10', contract: '0xContract', method: 'transfer' },
+      intent: { action: 'transfer', chain: 'solana', amount: '10', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
     }),
     /denied/
   );
@@ -240,7 +240,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     agentId: 'agent-1',
     issuedAt: Date.now() - 7200_000,
     expiresAt: Date.now() - 3600_000,
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -256,7 +256,7 @@ test('signAgentAsset requires a session key and denies out-of-scope intents (INV
     signAgentAsset({ wallet,
       session: expiredSession,
       issuerPublicKey: issuer.publicKey,
-      intent: { action: 'transfer', chain: 'ethereum', amount: '10', contract: '0xContract', method: 'transfer' },
+      intent: { action: 'transfer', chain: 'ethereum', amount: '10', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
     }),
     /denied/
   );
@@ -266,7 +266,7 @@ test('canonicalizeAssetIntent fails closed on missing/empty digest fields (no co
   const session = { agentId: 'agent-1', issuedAt: 1700000000000, expiresAt: 1700003600000 };
   const full = {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '5',
-    recipient: '0x1', contract: '0xContract', method: 'transfer',
+    recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   };
   // valid payload serializes (including nonce passthrough when provided)
   assert.equal(canonicalizeAssetIntent(session, full).type, 'agent_asset_intent');
@@ -288,7 +288,7 @@ test('signAgentAsset DEFAULT signer path: isolated subprocess signs the DECODABL
   const issuer = await PQCWallet.generate();
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -305,7 +305,7 @@ test('signAgentAsset DEFAULT signer path: isolated subprocess signs the DECODABL
   try {
     const intent = {
       action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '5',
-      recipient: '0x1', contract: '0xContract', method: 'transfer',
+      recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
     };
     const sig = await signAgentAsset({ signer, session, issuerPublicKey: issuer.publicKey, intent });
 
@@ -330,7 +330,7 @@ test('signAgentAsset signer path enforces the DERIVED worker policy independentl
   const issuer = await PQCWallet.generate();
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -352,7 +352,7 @@ test('signAgentAsset signer path enforces the DERIVED worker policy independentl
     await assert.rejects(
       () => signer.signIntent({
         type: 'agent_asset_intent', action: 'transfer', chain: 'ethereum',
-        amount: '501', recipient: '0x1', contract: '0xContract', method: 'transfer',
+        amount: '501', recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
         agentId: 'agent-1', sessionIssuedAt: session.issuedAt, sessionExpiresAt: session.expiresAt,
       }),
       /exceeds maxPerTx/i
@@ -361,7 +361,7 @@ test('signAgentAsset signer path enforces the DERIVED worker policy independentl
     // In-ceiling amount 5 → small-auto tier → signs.
     const sig = await signer.signIntent({
       type: 'agent_asset_intent', action: 'transfer', chain: 'ethereum',
-      amount: '5', recipient: '0x1', contract: '0xContract', method: 'transfer',
+      amount: '5', recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
       agentId: 'agent-1', sessionIssuedAt: session.issuedAt, sessionExpiresAt: session.expiresAt,
     });
     assert.ok(typeof sig === 'string' && sig.startsWith('0x'));
@@ -370,7 +370,7 @@ test('signAgentAsset signer path enforces the DERIVED worker policy independentl
     // maxPerTx(100) but lands in the medium tier → 24h timelock, not a sig.
     const timelock = await signer.signIntent({
       type: 'agent_asset_intent', action: 'transfer', chain: 'ethereum',
-      amount: '50', recipient: '0x1', contract: '0xContract', method: 'transfer',
+      amount: '50', recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
       agentId: 'agent-1', sessionIssuedAt: session.issuedAt, sessionExpiresAt: session.expiresAt,
     });
     assert.ok(timelock && typeof timelock === 'object' && timelock.timelocked === true);
@@ -386,7 +386,7 @@ test('ON-CHAIN verifier: amount:"1" + high-value payload is rejected (INV-002, P
   const wallet = recoverAgentIdentity(identity.envelope, 'agent-secret-123');
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -397,13 +397,13 @@ test('ON-CHAIN verifier: amount:"1" + high-value payload is rejected (INV-002, P
   // Attacker signs a LOW-value payload...
   const low = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '1',
-    recipient: '0x1', contract: '0xContract', method: 'transfer',
+    recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const sig = await signAgentAsset({
     wallet,
     session,
     issuerPublicKey: issuer.publicKey,
-    intent: { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '1', recipient: '0x1', contract: '0xContract', method: 'transfer' },
+    intent: { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '1', recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
   });
 
   // ...then claims the transaction actually moves a HIGH amount.
@@ -433,7 +433,7 @@ test('ON-CHAIN verifier: same payload with a different claimed amount is rejecte
   const wallet = recoverAgentIdentity(identity.envelope, 'agent-secret-123');
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -443,7 +443,7 @@ test('ON-CHAIN verifier: same payload with a different claimed amount is rejecte
 
   const payload = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '7',
-    recipient: '0x1', contract: '0xContract', method: 'transfer',
+    recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const sig = await wallet.sign(JSON.stringify(payload));
 
@@ -465,7 +465,7 @@ test('ON-CHAIN verifier: policy ceilings enforced as a chain-side layer (INV-003
   const wallet = recoverAgentIdentity(identity.envelope, 'agent-secret-123');
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -475,7 +475,7 @@ test('ON-CHAIN verifier: policy ceilings enforced as a chain-side layer (INV-003
 
   const payload = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '80',
-    recipient: '0x1', contract: '0xContract', method: 'transfer',
+    recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const sig = await wallet.sign(JSON.stringify(payload));
 
@@ -509,7 +509,7 @@ test('ON-CHAIN verifier: replayed payload with an EXPIRED session is rejected (I
   const wallet = recoverAgentIdentity(identity.envelope, 'agent-secret-123');
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -522,7 +522,7 @@ test('ON-CHAIN verifier: replayed payload with an EXPIRED session is rejected (I
   // then replayed on-chain AFTER the session expired.
   const payload = canonicalizeAssetIntent(session, {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
-    recipient: '0x1', contract: '0xContract', method: 'transfer',
+    recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   payload.sessionExpiresAt = Date.now() - 1000; // session already expired
   const sig = await wallet.sign(JSON.stringify(payload));
@@ -549,7 +549,7 @@ test('ON-CHAIN verifier: tampered payload / malformed amount fail closed (INV-00
   const issuer = await PQCWallet.generate();
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -558,7 +558,7 @@ test('ON-CHAIN verifier: tampered payload / malformed amount fail closed (INV-00
   });
   const wallet = recoverAgentIdentity(identity.envelope, 'agent-secret-123');
   const payload = canonicalizeAssetIntent(session, {
-    action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '5', recipient: '0x1', contract: '0xContract', method: 'transfer',
+    action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '5', recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
   });
   const sig = await wallet.sign(JSON.stringify(payload));
 
@@ -579,7 +579,7 @@ test('signAgentAsset requires a signer or an explicit wallet (no silent fallback
   const issuer = await PQCWallet.generate();
   const session = createSessionKey(issuer.privateKey, {
     agentId: 'agent-1',
-    allowedContracts: ['0xContract'],
+    allowedContracts: ['0x00000000000000000000000000000000000000c0'],
     allowedMethods: ['transfer'],
     allowedChains: ['ethereum'],
     maxPerTx: '100',
@@ -590,7 +590,7 @@ test('signAgentAsset requires a signer or an explicit wallet (no silent fallback
     signAgentAsset({
       session,
       issuerPublicKey: issuer.publicKey,
-      intent: { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0x1', contract: '0xContract', method: 'transfer' },
+      intent: { action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10', recipient: '0x1', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer' },
     }),
     /requires a signer/
   );

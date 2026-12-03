@@ -57,8 +57,8 @@ function makeIntent(nonce, amount = '25', action = 'transfer', method = 'transfe
     chain: 'ethereum',
     asset: 'USDC',
     amount,
-    recipient: '0xRecipient',
-    contract: '0xToken',
+    recipient: '0x00000000000000000000000000000000000000b0',
+    contract: '0x00000000000000000000000000000000000000a0',
     method,
     nonce: String(nonce), // INV-007 防重放：签名原像的一部分
   };
@@ -161,9 +161,9 @@ async function main() {
     whitelist: {
       allowedChains: ['ethereum'],
       allowedAssets: ['USDC'],
-      allowedContracts: ['0xToken'],
+      allowedContracts: ['0x00000000000000000000000000000000000000a0'],
       allowedMethods: ['transfer'],
-      allowedRecipients: ['0xRecipient'],
+      allowedRecipients: ['0x00000000000000000000000000000000000000b0'],
     },
   });
   if (!reg.ok) fail(`registerSession: ${reg.reason}`);
