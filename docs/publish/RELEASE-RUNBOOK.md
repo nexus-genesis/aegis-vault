@@ -1,4 +1,4 @@
-# 发布 Runbook — npm 11 个包
+# 发布 Runbook — npm 12 个包
 
 一页纸：从本地检查到发完验证。所有命令在**仓库根**执行。
 
@@ -32,30 +32,74 @@ npm ci
 
 npm run release:check-deps                        # 内部依赖是否可解析（防 ETARGET）
 npm run release:preflight -- --package-versions   # 只跑版本 lockstep，不等 RPC 配置
-npm run test:release-packages                     # 697 个测试
+npm run test:release-packages                     # 全量包测试
 ```
 
 三条全绿才继续。任何一条红，**不要打 tag**。
 
+> 本地 `test:release-packages` 里涉及链上部署的用例依赖 `contracts/solidity/out`。
+> 若该目录是旧产物，会大量报 `InvalidSignature` / digest 不匹配——那是产物过期，
+> 不是回归。先 `forge build --use 0.8.24`，或直接以 CI（会先 forge build）为准。
+
 ---
 
-## 2. 本轮要发的 11 个包
+## 2. 本轮要发的包（**顺序即依赖顺序，不可乱**）
 
-| # | 包 | npm 现值 | 将发 |
-|---|---|---|---|
-| 1 | `aegis-agent-sdk` | 0.4.0 | 0.5.0 |
-| 2 | `aegis-chain-eth` | 0.4.0 | 0.5.0 |
-| 3 | `aegis-chain-sol` | 0.3.2 | 0.4.2 |
-| 4 | `aegis-chain-adapters` | 0.3.2 | 0.4.2 |
-| 5 | `aegis-agent-mcp` | 0.4.0 | 0.5.0 |
-| 6 | `aegis-guardrail-x402` | 0.1.0 | 0.2.0 |
-| 7 | `aegis-guardrail-ap2` | 0.1.0 | 0.2.0 |
-| 8 | `aegis-guardrail-mandate` | 未发布 | 0.1.0 |
-| 9 | `aegis-erc8004` | 0.1.0 | 0.2.0 |
-| 10 | `aegis-vault-cli` | 0.1.0 | 0.2.0 |
-| 11 | `aegis-vault-mcp` | 0.1.0 | 0.2.0 |
+| # | 包 | npm 现值 | 将发 | 依赖约束 |
+|---|---|---|---|---|
+| 1 | `aegis-vault` | 0.7.0 | 已发，跳过 | — |
+| 2 | `aegis-chain-eth` | 0.4.0 | **0.7.0** | 其余包都依赖它，必须第一个发 |
+| 3 | `aegis-agent-sdk` | 0.4.0 | 0.5.0 | → chain-eth ^0.7.0 |
+| 4 | `aegis-chain-sol` | 0.3.2 | 0.4.2 | — |
+| 5 | `aegis-chain-adapters` | 0.3.2 | 0.4.2 | → chain-eth ^0.7.0 |
+| 6 | `aegis-agent-mcp` | 0.4.0 | 0.5.0 | → chain-eth ^0.7.0 |
+| 7 | `aegis-guardrail-x402` | 0.1.0 | 0.2.0 | — |
+| 8 | `aegis-guardrail-ap2` | 0.1.0 | 0.2.0 | — |
+| 9 | `aegis-guardrail-mandate` | 未发布 | 0.1.0 | → chain-eth ^0.7.0 |
+| 10 | `aegis-erc8004` | 0.1.0 | 0.2.0 | — |
+| 11 | `aegis-vault-cli` | 0.1.0 | 0.2.0 | — |
+| 12 | `aegis-vault-mcp` | 0.1.0 | 0.2.0 | — |
 
-`aegis-vault@0.7.0` 已是当前版本，本轮不发。
+`chain-eth` 从 `0.5.0` 直接跳到 `0.7.0`（v2/v2.1 是破坏性变更），`0.6.0` 未发布、不占用。
+`release:check-deps` 会按上表顺序核对：依赖指向未发布版本时直接 FAIL，阻止进入 publish。
+
+---
+
+## 2.1 v2 / v2.1 破坏性变更与迁移（**已部署过上一版的必须读**）
+
+### 为什么不能原地升级
+
+`SmartAccount` **不可升级**：没有代理、没有 `initializer`、没有存储 gap，只有 `constructor`。
+因此 v2 不是补丁，而是**新部署 + 客户端换地址**。旧地址上的 session、白名单、余额都不会自动过去。
+
+### 三类破坏性变更
+
+| 变更 | 具体 | 影响 |
+|---|---|---|
+| **EIP-712 摘要** | domain separator 绑定 `block.chainid` + `address(this)`，摘要结构与上一版不同 | 旧 client 对新合约、新 client 对旧合约都会 `InvalidSignature()` |
+| **限额语义** | `maxPerTx` / `maxDaily` 的 `0` 从「无上限」改为「**硬停止**」；`(0,0)` 注册被拒（视为集成 bug） | 沿用旧习惯传 `0` 表示「不限」的调用方，会把额度直接锁死 |
+| **白名单与结算** | 白名单按 **address 类型** 存储（不再接受字符串标签）；新增单一资产绑定 `enableSettlement`、结算收据、刹车冷却、两步密钥轮换 | 旧的字符串白名单 / 未绑定结算 token 的配置需要重建 |
+
+补充：`executeFromAgent` 现在显式拒绝 `amount == 0`（`ZeroAmount`）。这与「限额 0 = 停止」是两件事，不要混淆——前者拒绝无效转账，后者关闭某个支出轴。
+
+### 迁移步骤（按序）
+
+1. **重新部署合约**：`constructor(owner, emergencyKey, accountMaxDaily)`，用 v2 字节码。旧部署无法原地升级，也不要用旧字节码配新 client。
+2. **先发 `aegis-chain-eth@0.7.0`**，再发依赖它的包（见第 2 节顺序）。`release:check-deps` 会拦住顺序错误。
+3. **客户端切地址**：把配置里的 Smart Account 地址指向新部署；升级到对应包版本（`aegis-chain-eth ^0.7.0`）。
+4. **重新注册 session**：对新合约逐个 `registerSession`，重建白名单（地址形式）并 `enableSettlement` 绑定结算 token。
+5. **处理旧合约余额**：旧地址里若有资产，由 owner 先取出，再废弃旧地址；不要在旧地址上继续注册新 session。
+6. **验证**：在测试网跑一笔小额 `executeFromAgent`，确认结算收据生成、拒绝路径返回类型化错误。
+
+### 症状对照（迁移没做全时最先看到的报错）
+
+| 症状 | 含义 | 处置 |
+|---|---|---|
+| `InvalidSignature()` | 版本不匹配（旧 client ↔ 新合约，或反之） | 对齐 client 版本与合约字节码 |
+| `NotRegistered` / `SessionRevokedError` / `SessionExpired` | 新合约上没有该 session，或已撤销/过期 | 重新 `registerSession` |
+| `ZeroAmount` | 传了 0 金额 | 这版拒绝零额转账，检查调用参数 |
+| `AssetSetNotSingular` / `SettlementAlreadyBound` | 结算绑定不合法 | 每个 session 只绑一个资产，且只绑一次 |
+| 下游 `ETARGET` | 包版本顺序错 | 先发 `chain-eth`，见第 2 节 |
 
 ---
 
@@ -97,18 +141,18 @@ for n in aegis-agent-sdk aegis-chain-eth aegis-chain-sol aegis-chain-adapters \
 done
 ```
 
-CI 的 `registry-smoke` 只覆盖核心 6 个包（keys/sdk/eth/sol/adapters/mcp）。**其余 5 个要手工验一次安装**：
+CI 的 `registry-smoke` 只覆盖核心 6 个包（keys/sdk/eth/sol/adapters/mcp）。**其余 6 个要手工验一次安装**：
 
 ```bash
 d=$(mktemp -d); cd "$d"; npm init -y >/dev/null
-npm i aegis-guardrail-mandate aegis-guardrail-ap2 aegis-guardrail-x402 aegis-erc8004 aegis-vault-cli
+npm i aegis-guardrail-mandate aegis-guardrail-ap2 aegis-guardrail-x402 aegis-erc8004 aegis-vault-cli aegis-vault-mcp
 node --input-type=module -e "
   for (const p of ['aegis-guardrail-mandate','aegis-guardrail-ap2','aegis-guardrail-x402','aegis-erc8004']) {
     const m = await import(p); console.log(p, 'exports:', Object.keys(m).length);
   }"
 ```
 
-`aegis-guardrail-mandate` 能 `import` 成功，就说明 `aegis-chain-eth@^0.5.0` 已可解析——这正是最容易被漏掉的那条依赖。
+`aegis-guardrail-mandate` 能 `import` 成功，就说明 `aegis-chain-eth@^0.7.0` 已可解析——这正是最容易被漏掉的那条依赖。
 
 最后跑一次 quickstart 路径 A（见 [QUICKSTART.md](../QUICKSTART.md)），确认陌生人视角可用。
 
