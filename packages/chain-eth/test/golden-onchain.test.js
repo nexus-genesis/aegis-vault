@@ -44,6 +44,7 @@ import { loadSmartAccountArtifact, artifactMissingHint } from './helpers/load-ar
 import { deploySmartAccount, createChainProvider } from '../src/chain-connection.js';
 import {
   signSmartAccountIntent,
+  signIntentDigest,
   addressForPrivateKey,
   hashIntentDigest,
 } from '../src/canonical.js';
@@ -57,8 +58,11 @@ const diag = (value) => JSON.stringify(value, (_k, v) => (typeof v === 'bigint' 
 // ─── Golden fixture (fixed — mirrors canonical.test.js / SmartAccount.t.sol) ─
 const FIXED_PRIVKEY = '0x' + '11'.repeat(32);
 const GOLDEN_ADDR = '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A';
-const GOLDEN_DIGEST = '0x11bba5575092be0c71c18c01324410a66db47ff580ace0edc433b2a29104d740';
-const GOLDEN_SIG = '0x38715644a3619f2036d7b3db287f953b5b9e735663045f16bc34350f47633ea33a6e6d579aae7b9e711d78fca470cb71d8d93ae12f319f91d224b7bad65b9cfa1b';
+// Offline golden domain (fixed so the digest does not depend on a deployed
+// address). On-chain tests derive the real domain from the live connection.
+const GOLDEN_OFFLINE_DOMAIN = { chainId: 8453, verifyingContract: '0x' + '11'.repeat(20) };
+const GOLDEN_DIGEST = '0xb76247816e47e7d0900ed7f1cfe7d0ec23c39d97c90e91e650f36119c30dc2bd';
+const GOLDEN_SIG = '0x3d91ed4f08fc05964dde6f4b464992f69dd75a8e344286d123801bcabe76054d6d5755bdf677c449a304b40de0c1d394bb9ae558f808d05b5aab0b093b24c6ae1c';
 
 const SESSION_ID = '0x' + 'ab'.repeat(32);
 const ISSUED_AT = 1700000000000; // ms epoch — matches the golden fixture
@@ -150,10 +154,12 @@ test(
     const { chain, conn } = await deployChain({ fundRelayer: false });
     try {
       // Cross-language digest: contract.hashIntent(golden intent) must equal
-      // the JS hashIntentDigest over the same fields.
+      // the JS hashIntentDigest over the same fields AND the live domain.
+      const domain = await conn.domain();
       const onChainDigest = await conn.hashIntent(goldenIntent());
-      assert.equal(onChainDigest, GOLDEN_DIGEST);
-      assert.equal(hashIntentDigest(goldenIntent()), GOLDEN_DIGEST);
+      assert.equal(onChainDigest, hashIntentDigest(goldenIntent(), domain));
+      // The offline fixed-domain vector also matches (cross-language pin).
+      assert.equal(hashIntentDigest(goldenIntent(), GOLDEN_OFFLINE_DOMAIN), GOLDEN_DIGEST);
     } finally {
       await chain.stop();
     }
@@ -166,12 +172,15 @@ test(
   async () => {
     const { chain, provider, conn } = await setupChain({ fundRelayer: true });
     try {
-      // Broadcast the FIXED GOLDEN_SIG. The contract ecrecover must yield
-      // GOLDEN_ADDR and every policy check must pass — the Foundry
-      // test_golden_signature_executes, executed on a live chain.
+      // Sign the golden intent over the LIVE domain (chainId + account
+      // address). The contract ecrecover must yield GOLDEN_ADDR and every
+      // policy check must pass — the Foundry test_golden_signature_executes,
+      // executed on a live chain with v2 EIP-712 domain separation.
+      const domain = await conn.domain();
+      const sig = signIntentDigest(hashIntentDigest(goldenIntent(), domain), FIXED_PRIVKEY);
       const exec = await conn.executeFromAgent({
         payload: goldenIntent(),
-        signature: GOLDEN_SIG,
+        signature: sig,
         signer: relayer.connect(provider), // any EOA may relay
       });
       assert.equal(exec.ok, true, diag(exec));
@@ -183,11 +192,11 @@ test(
       assert.equal(await conn.sessionLastNonce(SESSION_ID), 1n, 'sessionLastNonce == 1');
       assert.equal(await conn.sessionSpentThisWindow(SESSION_ID), 100n, 'sessionSpentThisWindow == 100');
 
-      // Replaying the SAME golden signature (nonce=1 already used) is
-      // rejected on-chain → BadNonce (INV-007 anti-replay).
+      // Replaying the SAME signature (nonce=1 already used) is rejected
+      // on-chain → BadNonce (INV-007 anti-replay).
       const replay = await conn.simulateExecuteFromAgent({
         payload: goldenIntent(),
-        signature: GOLDEN_SIG,
+        signature: sig,
       });
       assert.equal(replay.ok, false, diag(replay));
       assert.equal(replay.errorName, 'BadNonce', diag(replay));
@@ -203,10 +212,12 @@ test(
   async () => {
     const { chain, conn } = await setupChain({ fundRelayer: false });
     try {
-      // GOLDEN_SIG is bound to amount=100; amount=101 changes the digest, so
-      // ecrecover no longer yields GOLDEN_ADDR → InvalidSignature (INV-002).
+      // The signature is bound to amount=100; amount=101 changes the digest,
+      // so ecrecover no longer yields GOLDEN_ADDR → InvalidSignature (INV-002).
+      const domain = await conn.domain();
+      const sig = signIntentDigest(hashIntentDigest(goldenIntent(), domain), FIXED_PRIVKEY);
       const tampered = { ...goldenIntent(), amount: '101' };
-      const res = await conn.simulateExecuteFromAgent({ payload: tampered, signature: GOLDEN_SIG });
+      const res = await conn.simulateExecuteFromAgent({ payload: tampered, signature: sig });
       assert.equal(res.ok, false, diag(res));
       assert.equal(res.errorName, 'InvalidSignature', diag(res));
     } finally {
@@ -234,7 +245,9 @@ test('signSmartAccountIntent reproduces the exact golden fixture bytes', () => {
     method: 'transfer',
     nonce: '1',
   };
-  const signed = signSmartAccountIntent({ session, intent, privateKeyHex: FIXED_PRIVKEY });
+  const signed = signSmartAccountIntent({
+    session, intent, privateKeyHex: FIXED_PRIVKEY, domain: GOLDEN_OFFLINE_DOMAIN,
+  });
   assert.equal(signed.digest, GOLDEN_DIGEST);
   assert.equal(signed.signature, GOLDEN_SIG);
   assert.equal(addressForPrivateKey(FIXED_PRIVKEY), GOLDEN_ADDR);

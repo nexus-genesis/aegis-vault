@@ -16,12 +16,15 @@ import { createSmartAccountClient } from '../src/client.js';
 
 const OWNER = '0x0000000000000000000000000000000000000001';
 const EMERGENCY = '0x0000000000000000000000000000000000000002';
+// EIP-712 domain used by the EVM-digest path (v2: required).
+const DOMAIN = { chainId: 8453, verifyingContract: '0x' + 'aa'.repeat(20) };
 
 function makeClient() {
   return createSmartAccountClient({
     owner: OWNER,
     emergencyKey: EMERGENCY,
     policy: { type: 'limit', maxPerTx: '100', maxDaily: '500' },
+    domain: DOMAIN,
   });
 }
 
@@ -46,6 +49,7 @@ test('execute() performs the full EVM flow (register → sign → execute)', asy
     owner: OWNER,
     emergencyKey: EMERGENCY,
     policy: { type: 'limit', maxPerTx: '100', maxDaily: '500' },
+    domain: DOMAIN,
   });
   const evmKey = '0x' + '11'.repeat(32);
   const evmAddress = addressForPrivateKey(evmKey);

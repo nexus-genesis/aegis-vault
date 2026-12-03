@@ -44,6 +44,8 @@ import {
 
 const CUSTODY_SECRET = 'k'.repeat(32);
 const SHARED_SECRET = 's'.repeat(32);
+// EIP-712 domain used for the real-signature path (v2: required).
+const KEEPER_DOMAIN = { chainId: 8453, verifyingContract: '0x' + 'cc'.repeat(20) };
 
 /** 与 src/http/custodyToken.js 同构的签发（测试用，锁定跨进程格式）。 */
 function issueL1Token({ agentId, address = '0xaddr', ttl = 3600, secret = CUSTODY_SECRET }) {
@@ -73,7 +75,11 @@ function makeIntent(over = {}) {
 }
 
 function makeKeyringEntry(agentId, sessionOver = {}) {
-  return { privateKeyHex: '0x' + randomBytes(32).toString('hex'), session: makeSession(agentId, sessionOver) };
+  return {
+    privateKeyHex: '0x' + randomBytes(32).toString('hex'),
+    session: makeSession(agentId, sessionOver),
+    domain: KEEPER_DOMAIN,
+  };
 }
 
 function makeKeyring(agentId = 'agent-1', sessionOver = {}) {
@@ -252,19 +258,19 @@ describe('createReplayChecker + createKeyringSigner', () => {
 
   test('真实签名 → verifySmartAccountIntent 通过（地址=keyring 私钥）', async () => {
     const keyring = makeKeyring('agent-1');
-    const sign = createKeyringSigner({ keyring });
+    const sign = createKeyringSigner({ keyring, domain: KEEPER_DOMAIN });
     const session = keyring.get('agent-1').session;
     const intent = makeIntent();
     const { signature, digest } = await sign({ intent, custody: { valid: true, agentId: 'agent-1' } });
     assert.match(signature, /^0x[0-9a-f]{130}$/);
     const addr = addressForPrivateKey(keyring.get('agent-1').privateKeyHex);
-    const v = verifySmartAccountIntent({ address: addr, signature, session, intent });
+    const v = verifySmartAccountIntent({ address: addr, signature, session, intent, domain: KEEPER_DOMAIN });
     assert.equal(v.valid, true);
     assert.equal(v.digest, digest);
   });
 
   test('签名器拒绝未知 agent', async () => {
-    const sign = createKeyringSigner({ keyring: makeKeyring('agent-1') });
+    const sign = createKeyringSigner({ keyring: makeKeyring('agent-1'), domain: KEEPER_DOMAIN });
     await assert.rejects(() => sign({ intent: makeIntent(), custody: { valid: true, agentId: 'ghost' } }), /no keyring entry/);
   });
 });
@@ -274,7 +280,7 @@ describe('createReplayChecker + createKeyringSigner', () => {
 describe('buildKeeperHandle 全链路', () => {
   function setupHandle(over = {}) {
     const keyring = makeKeyring('agent-1');
-    const handle = buildKeeperHandle({ keyring, custodySecret: CUSTODY_SECRET, sharedSecret: SHARED_SECRET, ...over });
+    const handle = buildKeeperHandle({ keyring, custodySecret: CUSTODY_SECRET, sharedSecret: SHARED_SECRET, domain: KEEPER_DOMAIN, ...over });
     const session = keyring.get('agent-1').session;
     const pk = keyring.get('agent-1').privateKeyHex;
     return { handle, session, pk };
@@ -299,7 +305,7 @@ describe('buildKeeperHandle 全链路', () => {
     const res = await handle({ request });
     assert.equal(res.ok, true, res.reason);
     const addr = addressForPrivateKey(pk);
-    const v = verifySmartAccountIntent({ address: addr, signature: res.signature, session, intent: request.intent });
+    const v = verifySmartAccountIntent({ address: addr, signature: res.signature, session, intent: request.intent, domain: KEEPER_DOMAIN });
     assert.equal(v.valid, true);
   });
 
@@ -333,7 +339,7 @@ describe('buildKeeperHandle 全链路', () => {
 describe('跨包互操作（agent-sdk client ↔ keeper handle）', () => {
   test('createKeeperSigner 经 stub transport 对上真实 Keeper → 签名可用', async () => {
     const keyring = makeKeyring('agent-1');
-    const handle = buildKeeperHandle({ keyring, custodySecret: CUSTODY_SECRET, sharedSecret: SHARED_SECRET });
+    const handle = buildKeeperHandle({ keyring, custodySecret: CUSTODY_SECRET, sharedSecret: SHARED_SECRET, domain: KEEPER_DOMAIN });
     const session = keyring.get('agent-1').session;
     const pk = keyring.get('agent-1').privateKeyHex;
 
@@ -345,7 +351,7 @@ describe('跨包互操作（agent-sdk client ↔ keeper handle）', () => {
     const intent = makeIntent({ nonce: String(Date.now()) });
     const { digest, signature } = await signer.signSmartAccountIntent({ session, intent });
     const v = verifySmartAccountIntent({
-      address: addressForPrivateKey(pk), signature, session, intent,
+      address: addressForPrivateKey(pk), signature, session, intent, domain: KEEPER_DOMAIN,
     });
     assert.equal(v.valid, true);
     assert.equal(v.digest, digest);
@@ -353,7 +359,7 @@ describe('跨包互操作（agent-sdk client ↔ keeper handle）', () => {
 
   test('响应 HMAC 篡改 → client 拒收（KEEPER_RESPONSE_INVALID）', async () => {
     const keyring = makeKeyring('agent-1');
-    const handle = buildKeeperHandle({ keyring, custodySecret: CUSTODY_SECRET, sharedSecret: SHARED_SECRET });
+    const handle = buildKeeperHandle({ keyring, custodySecret: CUSTODY_SECRET, sharedSecret: SHARED_SECRET, domain: KEEPER_DOMAIN });
     const session = keyring.get('agent-1').session;
     const signer = createKeeperSigner({
       secret: SHARED_SECRET,
@@ -423,7 +429,7 @@ describe('startRealKeeperFromEnv', () => {
       const intent = makeIntent({ nonce: String(Date.now()) });
       const { signature } = await signer.signSmartAccountIntent({ session, intent });
       assert.equal(
-        verifySmartAccountIntent({ address: addressForPrivateKey(keyring.get('agent-1').privateKeyHex), signature, session, intent }).valid,
+        verifySmartAccountIntent({ address: addressForPrivateKey(keyring.get('agent-1').privateKeyHex), signature, session, intent, domain: KEEPER_DOMAIN }).valid,
         true,
       );
 
@@ -515,7 +521,7 @@ describe('agent-sdk facade env gate（smartAccount.signSmartAccountIntent）', (
       // 签名与本地签名路径完全同构：链上验真 + digest 一致。
       const v = verifySmartAccountIntent({
         address: addressForPrivateKey(keyring.get('agent-1').privateKeyHex),
-        signature, session, intent,
+        signature, session, intent, domain: KEEPER_DOMAIN,
       });
       assert.equal(v.valid, true);
       assert.equal(v.digest, digest);

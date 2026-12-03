@@ -11,7 +11,7 @@
     "ethers": "^6.16.0",
     "aegis-vault": "^0.7.0",
     "aegis-chain-adapters": "^0.4.0",
-    "aegis-chain-eth": "^0.5.0",
+    "aegis-chain-eth": "^0.6.0",
     "aegis-chain-sol": "^0.4.0",
     "aegis-guardrail-x402": "^0.2.0",
     "aegis-guardrail-ap2": "^0.2.0",

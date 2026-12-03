@@ -21,6 +21,8 @@ import { PQCWallet } from 'aegis-vault';
 
 const OWNER = '0x0000000000000000000000000000000000000001';
 const EMERGENCY = '0x0000000000000000000000000000000000000002';
+// EIP-712 domain used by the EVM-digest path (chain + verifying account).
+const TEST_DOMAIN = { chainId: 8453, verifyingContract: '0x' + 'aa'.repeat(20) };
 
 async function setupAccount(overrides = {}) {
   const wallet = await PQCWallet.generate(); // agent key
@@ -143,6 +145,7 @@ test('executeFromAgent: official EVM digest signature path mirrors Solidity', as
     owner: OWNER,
     emergencyKey: EMERGENCY,
     policy: { type: 'limit', maxPerTx: '100', maxDaily: '500' },
+    domain: TEST_DOMAIN,
   });
   const session = {
     agentId: 'agent-evm',
@@ -184,6 +187,7 @@ test('executeFromAgent: official EVM digest signature path mirrors Solidity', as
       nonce: '1',
     },
     privateKeyHex: evmPrivateKey,
+    domain: TEST_DOMAIN,
   });
   const res = await acct.executeFromAgent({
     payload: signed.payload,

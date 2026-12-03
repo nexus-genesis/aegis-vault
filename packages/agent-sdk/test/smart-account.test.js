@@ -11,6 +11,7 @@ import { smartAccount } from '../src/index.js';
 
 const OWNER = '0x0000000000000000000000000000000000000001';
 const EMERGENCY = '0x0000000000000000000000000000000000000002';
+const DOMAIN = { chainId: 8453, verifyingContract: '0x' + 'bb'.repeat(20) };
 
 test('smartAccount facade exposes the official recommended functions', () => {
   for (const fn of [
@@ -29,6 +30,7 @@ test('createSmartAccountClient via SDK facade executes the full EVM flow', async
     owner: OWNER,
     emergencyKey: EMERGENCY,
     policy: { type: 'limit', maxPerTx: '100', maxDaily: '500' },
+    domain: DOMAIN,
   });
 
   const evmKey = '0x' + '11'.repeat(32);
@@ -76,15 +78,22 @@ test('signSmartAccountIntent via SDK facade produces a valid self-verified signa
       recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
     },
     privateKeyHex: evmKey,
+    domain: DOMAIN,
   });
   assert.match(digest, /^0x[0-9a-f]{64}$/);
-  const v = await smartAccount.verifySmartAccountIntent({ address: evmAddress, signature, payload });
+  const v = await smartAccount.verifySmartAccountIntent({ address: evmAddress, signature, payload, domain: DOMAIN });
   assert.equal(v.valid, true);
 });
 
 test('hashIntentDigest via SDK facade is fail-closed on missing fields', async () => {
+  // No domain → rejected before hashing (no v1 fallback).
   await assert.rejects(
     () => smartAccount.hashIntentDigest({ action: 'transfer' }),
+    /EIP-712 domain/,
+  );
+  // With a domain, the missing required intent fields are rejected by name.
+  await assert.rejects(
+    () => smartAccount.hashIntentDigest({ action: 'transfer' }, DOMAIN),
     /missing/,
   );
 });

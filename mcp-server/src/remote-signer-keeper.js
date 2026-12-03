@@ -120,7 +120,13 @@ export function loadSessionKeyring(file) {
       e.code = 'REMOTE_SIGNER_KEYRING_INVALID';
       throw e;
     }
-    map.set(agentId, { privateKeyHex: '0x' + pk.toLowerCase(), session: entry.session });
+    map.set(agentId, {
+      privateKeyHex: '0x' + pk.toLowerCase(),
+      session: entry.session,
+      // Optional EIP-712 domain provisioned per entry (v2). Without it the
+      // signer fails closed rather than signing an un-domain-separated digest.
+      ...(entry.domain ? { domain: entry.domain } : {}),
+    });
   }
   if (map.size === 0) {
     const e = new Error('keyring file has no entries (fail-closed) [REMOTE_SIGNER_KEYRING_INVALID]');
@@ -241,7 +247,7 @@ export function createReplayChecker({ ttlMs = 10 * 60 * 1000 } = {}) {
 
 // ── 真实签名（chain-eth signSmartAccountIntent；私钥只在 Keeper 内存） ───────
 
-export function createKeyringSigner({ keyring }) {
+export function createKeyringSigner({ keyring, domain } = {}) {
   if (!(keyring instanceof Map) || keyring.size === 0) {
     const err = new Error('keyring signer requires a loaded keyring');
     err.code = 'REMOTE_SIGNER_KEYRING_INVALID';
@@ -252,12 +258,16 @@ export function createKeyringSigner({ keyring }) {
     if (!entry) {
       throw new Error(`no keyring entry for agent ${custody && custody.agentId}`);
     }
+    // EIP-712 domain: explicit keeper option, else per-entry domain (provisioned
+    // in the keyring file). Without it the signer fails closed.
+    const effectiveDomain = domain ?? entry.domain ?? (entry.session && entry.session.domain);
     // 真实签名路径：canonical digest + secp256k1 low-S（与链上 SmartAccount._recover 对应）。
     const { signSmartAccountIntent } = await import('aegis-chain-eth');
     const signed = signSmartAccountIntent({
       session: entry.session,
       intent,
       privateKeyHex: entry.privateKeyHex,
+      domain: effectiveDomain,
     });
     return { signature: signed.signature, digest: signed.digest };
   };
@@ -274,7 +284,7 @@ export function createKeyringSigner({ keyring }) {
  * @param {string} [opts.approvalMode]  'auto'（默认，人工放行钩子自动放行）| 'deny'
  * @param {number} [opts.replayTtlMs]
  */
-export function buildKeeperHandle({ keyring, custodySecret, sharedSecret, approvalMode = 'auto', replayTtlMs } = {}) {
+export function buildKeeperHandle({ keyring, custodySecret, sharedSecret, approvalMode = 'auto', replayTtlMs, domain } = {}) {
   if (!sharedSecret || typeof sharedSecret !== 'string') {
     const err = new Error('keeper requires a shared HMAC secret (REMOTE_SIGNER_SHARED_SECRET)');
     err.code = 'REMOTE_SIGNER_SHARED_SECRET_INVALID';
@@ -294,7 +304,7 @@ export function buildKeeperHandle({ keyring, custodySecret, sharedSecret, approv
     requestApproval: mode === 'deny'
       ? async () => ({ approved: false, reason: 'approval mode is deny (human approval hook not wired)' })
       : async ({ intent, nonce }) => ({ approved: true, reason: 'auto (dev default)' , intent, nonce }),
-    signIntent: createKeyringSigner({ keyring }),
+    signIntent: createKeyringSigner({ keyring, domain }),
     secret: sharedSecret,
   };
   return async function handle({ request }) {
@@ -339,12 +349,18 @@ export function startRealKeeperFromEnv(env = process.env) {
   }
 
   const keyring = loadSessionKeyring(keyringFile);
+  // Optional env-level EIP-712 domain (applies to entries that do not carry
+  // their own `domain`). v2 signing fails closed without a domain.
+  const envDomain = env.AEGIS_EIP712_CHAIN_ID && env.AEGIS_SMART_ACCOUNT_ADDRESS
+    ? { chainId: Number(env.AEGIS_EIP712_CHAIN_ID), verifyingContract: env.AEGIS_SMART_ACCOUNT_ADDRESS }
+    : undefined;
   const handle = buildKeeperHandle({
     keyring,
     custodySecret,
     sharedSecret,
     approvalMode: env.REMOTE_SIGNER_APPROVAL_MODE,
     replayTtlMs: env.REMOTE_SIGNER_REPLAY_TTL_MS ? Number(env.REMOTE_SIGNER_REPLAY_TTL_MS) : undefined,
+    domain: envDomain,
   });
   const bind = env.REMOTE_SIGNER_KEEPER_BIND || '127.0.0.1';
   logStructured('remote_signer_keeper_starting', { agents: keyring.size, bind });

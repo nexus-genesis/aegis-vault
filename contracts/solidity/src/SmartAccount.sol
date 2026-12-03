@@ -12,22 +12,29 @@ import { DenyList } from "./DenyList.sol";
  *         root key (see chain-eth deriveEthWalletFromPQC), so the on-chain
  *         account and the PQC-based SDK identity stay bound to the same root.
  *
- * @dev Signature model (must match the JS side exactly — see
- *      packages/chain-eth/src/canonical.js hashIntentDigest):
+ * @dev Signature model — EIP-712 typed data (must match the JS side exactly —
+ *      see packages/chain-eth/src/canonical.js hashIntentDigest):
  *
- *     digest = keccak256(abi.encodePacked(
+ *     domain = { name: "AegisVault", version: "2",
+ *                chainId: block.chainid, verifyingContract: address(this) }
+ *     digest = keccak256("\x19\x01" || domainSeparator || structHash)
+ *
+ *     structHash = keccak256(abi.encode(
+ *         INTENT_TYPEHASH,
  *         keccak256(bytes(action)), keccak256(bytes(chain)),
  *         keccak256(bytes(asset)), amount, keccak256(bytes(recipient)),
- *         keccak256(bytes(contract)), keccak256(bytes(method)), nonce,
+ *         keccak256(bytes(contractAddr)), keccak256(bytes(method)), nonce,
  *         keccak256(bytes(agentId)), sessionIssuedAt, sessionExpiresAt,
  *         sessionId
  *     ))
  *
- *     Every element is 32 bytes => no abi.encodePacked ambiguity, and the
- *     digest can be rebuilt identically in JS with noble/curves.
- *     Signature is a plain secp256k1 (r,s,v) over `digest` (no EIP-191 prefix
- *     — the JS signer uses the same plain digest). Low-S is enforced (EIP-2)
- *     to close signature malleability.
+ *     The domain binds the digest to this chain AND this account, closing the
+ *     cross-chain / cross-account replay gap (H-2). Dynamic types are hashed
+ *     exactly as EIP-712 prescribes, so the digest can be rebuilt identically
+ *     in JS with noble/hashes (and by any EIP-712 wallet).
+ *     Signature is a plain secp256k1 (r,s,v) over `digest` (no extra EIP-191
+ *     prefix — the "\x19\x01" above is the EIP-712 one). Low-S is enforced
+ *     (EIP-2) to close signature malleability.
  *
  * INVARIANTS enforced here (see SECURITY_INVARIANTS.md):
  *   INV-002 amount binding: `amount` is part of the signed digest AND the
@@ -49,8 +56,8 @@ contract SmartAccount {
         address agentEvmAddress;   // ecrecover target (PQC-derived EVM address)
         uint256 issuedAt;          // ms epoch (matches session tokens / canonical schema)
         uint256 expiresAt;         // ms epoch (matches session tokens / canonical schema)
-        uint256 maxPerTx;          // 0 = unlimited
-        uint256 maxDaily;          // 0 = unlimited
+        uint256 maxPerTx;          // 0 = hard stop (no amount may exceed 0)
+        uint256 maxDaily;          // 0 = hard stop; never "unlimited"
         bool revoked;
     }
 
@@ -88,8 +95,21 @@ contract SmartAccount {
     bool public paused;
     bool public frozen;
     uint256 public accountMaxDaily; // account-wide cumulative ceiling (INV-007)
-    uint256 public accountSpentThisWindow;
-    uint256 public accountWindowStart;
+
+    // ── Rolling spend accounting: whole-bucket counting (v2) ─────────────
+    // The daily ceiling is enforced over a ring of 1h buckets. A bucket that
+    // overlaps the last 24h is counted IN FULL, so the sum is >= any true
+    // 24h interval and "any 24h <= maxDaily" becomes a hard on-chain bound.
+    // Cost: a steady spender can use 24/25 (96%) of the nominal quota.
+    uint256 public constant BUCKET_SIZE = 1 hours;
+    uint256 public constant BUCKET_COUNT = 25; // 24h of history + current bucket
+
+    struct BucketRing {
+        uint256[BUCKET_COUNT] spent;
+        uint256[BUCKET_COUNT] epoch; // tag: bucket index = timestamp / BUCKET_SIZE
+    }
+
+    BucketRing internal _accountRing;
 
     mapping(bytes32 => Session) public sessions;
     // Settlement: when set for a session, executeFromAgent actually moves
@@ -100,9 +120,16 @@ contract SmartAccount {
     // Not public: a struct with dynamic arrays cannot be a public mapping value.
     mapping(bytes32 => Whitelist) internal whitelists;
     mapping(bytes32 => uint256) public sessionLastNonce;
-    mapping(bytes32 => uint256) public sessionSpentThisWindow;
-    mapping(bytes32 => uint256) public sessionWindowStart;
-    uint256 public constant DAY_WINDOW = 24 hours;
+    mapping(bytes32 => BucketRing) internal _sessionRings;
+
+    // ── EIP-712 domain / type hashes (must match canonical.js) ────────────
+    string public constant DOMAIN_NAME = "AegisVault";
+    string public constant DOMAIN_VERSION = "2";
+    bytes32 public constant DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes32 public constant INTENT_TYPEHASH = keccak256(
+        "Intent(string action,string chain,string asset,uint256 amount,string recipient,string contractAddr,string method,uint256 nonce,string agentId,uint256 sessionIssuedAt,uint256 sessionExpiresAt,bytes32 sessionId)"
+    );
 
     // ── Events ────────────────────────────────────────────────────────────
     event SessionRegistered(bytes32 indexed sessionId, string agentId, address agentEvmAddress);
@@ -136,6 +163,7 @@ contract SmartAccount {
     error TransferFailed();
     error Reentrant();
     error SettlementTokenZero();
+    error TokenMismatch();
 
     // ── Constructor ───────────────────────────────────────────────────────
     constructor(address _owner, address _emergencyKey, uint256 _accountMaxDaily) {
@@ -177,6 +205,13 @@ contract SmartAccount {
      * Register an agent session (owner only). Hard ceilings are mandatory:
      * a session without explicit maxPerTx/maxDaily limits cannot be created
      * (INV-003/007 — no unbounded session).
+     *
+     * v2 zero semantics: 0 is a HARD STOP, never "unlimited". A single zero
+     * dimension is allowed (it disables spending on that axis), but (0, 0) is
+     * rejected as a likely integration bug — use pause()/freeze() to close an
+     * account, and emergencyReduceLimit() to brake a live session.
+     * `type(uint256).max` is rejected: it is not an "infinite" sentinel and
+     * would overflow the cumulative counter.
      */
     function registerSession(
         bytes32 sessionId,
@@ -194,6 +229,7 @@ contract SmartAccount {
     ) external onlyOwner notFrozen {
         if (expiresAt <= issuedAt) revert InvalidSession();
         if (maxPerTx == 0 && maxDaily == 0) revert InvalidSession();
+        if (maxPerTx == type(uint256).max || maxDaily == type(uint256).max) revert InvalidSession();
         if (sessions[sessionId].agentEvmAddress != address(0)) revert SessionExists(sessionId);
 
         sessions[sessionId] = Session({
@@ -244,7 +280,11 @@ contract SmartAccount {
     /** Unfreeze. OWNER ONLY — emergency cannot lift its own brake (INV-006). */
     function unfreeze() external onlyOwner { frozen = false; emit Unfrozen(msg.sender); }
 
-    /** Emergency may only REDUCE limits — never raise (INV-006). */
+    /**
+     * Emergency may only REDUCE limits — never raise (INV-006). Reducing to 0
+     * is allowed and means "hard stop": with v2 zero semantics it brakes the
+     * session instead of (as v1 did) making it unlimited.
+     */
     function emergencyReduceLimit(bytes32 sessionId, uint256 newMaxPerTx, uint256 newMaxDaily)
         external onlyEmergency
     {
@@ -306,29 +346,41 @@ contract SmartAccount {
         if (!_inList(w.methods, intent.method)) revert WhitelistViolation("method");
         if (!_inList(w.recipients, intent.recipient)) revert WhitelistViolation("recipient");
 
-        // 6. Amount ceilings (INV-007)
+        // 5b. Settlement-token binding (spec §7: contractAddr is the settlement
+        //     token address and must equal the bound token). A malformed value
+        //     parses to address(0) != token, so this is fail-closed. Sessions
+        //     without a bound token (validate-only) skip the check.
+        address token = settlementToken[intent.sessionId];
+        if (token != address(0) && _parseAddress(intent.contractAddr) != token) revert TokenMismatch();
+
+        // 6. Per-tx ceiling (INV-007). 0 is a hard stop: no amount > 0 passes.
         uint256 amount = intent.amount;
-        if (s.maxPerTx > 0 && amount > s.maxPerTx) revert AmountExceedsPerTx(s.maxPerTx);
+        if (amount > s.maxPerTx) revert AmountExceedsPerTx(s.maxPerTx);
 
-        // 6b. Account-level cumulative ceiling (INV-007) — mirrors the JS
-        // engine's account policy bound.
-        _rollAccountWindow();
-        uint256 acctSpent = accountSpentThisWindow;
-        if (accountMaxDaily > 0 && acctSpent + amount > accountMaxDaily) revert AmountExceedsDaily(accountMaxDaily);
-        accountSpentThisWindow = acctSpent + amount;
+        // 6b. Account-level cumulative ceiling (INV-007). Whole 1h buckets that
+        //     overlap the last 24h are counted in full, so this is a hard
+        //     "any 24h <= accountMaxDaily" bound (24/25 capacity).
+        uint256 epoch = _currentEpoch();
+        uint256 acctSpent = _windowSpent(_accountRing, epoch);
+        if (acctSpent > accountMaxDaily || amount > accountMaxDaily - acctSpent) {
+            revert AmountExceedsDaily(accountMaxDaily);
+        }
+        _addToBucket(_accountRing, epoch, amount);
 
-        // 6c. Session-level cumulative ceiling (INV-007)
-        _rollWindow(intent.sessionId);
-        uint256 spent = sessionSpentThisWindow[intent.sessionId];
-        if (s.maxDaily > 0 && spent + amount > s.maxDaily) revert AmountExceedsDaily(s.maxDaily);
-        sessionSpentThisWindow[intent.sessionId] = spent + amount;
+        // 6c. Session-level cumulative ceiling (INV-007) — same whole-bucket
+        //     window, 0 = hard stop.
+        BucketRing storage sessionRing = _sessionRings[intent.sessionId];
+        uint256 spent = _windowSpent(sessionRing, epoch);
+        if (spent > s.maxDaily || amount > s.maxDaily - spent) {
+            revert AmountExceedsDaily(s.maxDaily);
+        }
+        _addToBucket(sessionRing, epoch, amount);
 
         // 7. Settlement — the only place value actually leaves the account.
         //    If a settlement token is bound to this session, move `amount` to
         //    the recipient now. Every check above has already passed against
         //    the fields that were signed, so the amount here is the signed one.
         txId = keccak256(abi.encodePacked(intent.sessionId, intent.nonce));
-        address token = settlementToken[intent.sessionId];
         if (token != address(0)) {
             address to = _parseAddress(intent.recipient);
             if (to == address(0)) revert InvalidRecipient();
@@ -346,7 +398,7 @@ contract SmartAccount {
      * ceilings may be tighter — query sessionMaxLoss(sessionId).
      */
     function estimateMaxLoss() external view returns (uint256) {
-        uint256 spent = _currentAccountSpent();
+        uint256 spent = _windowSpent(_accountRing, _currentEpoch());
         return accountMaxDaily > spent ? accountMaxDaily - spent : 0;
     }
 
@@ -356,11 +408,10 @@ contract SmartAccount {
             return 0;
         }
         uint256 remaining = _currentAccountRemaining();
-        if (s.maxDaily > 0) {
-            uint256 spent = _currentSessionSpent(sessionId);
-            uint256 sessionRemaining = s.maxDaily > spent ? s.maxDaily - spent : 0;
-            if (sessionRemaining < remaining) remaining = sessionRemaining;
-        }
+        // maxDaily == 0 is a hard stop, so the session contributes 0.
+        uint256 spent = _windowSpent(_sessionRings[sessionId], _currentEpoch());
+        uint256 sessionRemaining = s.maxDaily > spent ? s.maxDaily - spent : 0;
+        if (sessionRemaining < remaining) remaining = sessionRemaining;
         // NOTE: maxPerTx deliberately does NOT cap this value. Like the JS
         // engine, maxPerTx bounds a single transfer; a session can issue many
         // per-tx-sized executions within the window, so the cumulative
@@ -370,20 +421,58 @@ contract SmartAccount {
         return remaining;
     }
 
+    /** Whole-bucket account spend counted against the last 24h (v2 window). */
+    function accountSpentThisWindow() external view returns (uint256) {
+        return _windowSpent(_accountRing, _currentEpoch());
+    }
+
+    /** Whole-bucket session spend counted against the last 24h (v2 window). */
+    function sessionSpentThisWindow(bytes32 sessionId) external view returns (uint256) {
+        return _windowSpent(_sessionRings[sessionId], _currentEpoch());
+    }
+
+    /** EIP-712 domain separator for THIS chain + THIS account. */
+    function domainSeparator() public view returns (bytes32) {
+        return domainSeparatorFor(block.chainid, address(this));
+    }
+
+    /** Domain separator for an explicit chain + verifying contract (testable). */
+    function domainSeparatorFor(uint256 chainId, address verifyingContract) public pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                DOMAIN_TYPEHASH,
+                keccak256(bytes(DOMAIN_NAME)),
+                keccak256(bytes(DOMAIN_VERSION)),
+                chainId,
+                verifyingContract
+            )
+        );
+    }
+
+    /** EIP-712 struct hash of the intent (domain-independent half of the digest). */
+    function intentStructHash(IntentFields calldata intent) external pure returns (bytes32) {
+        return _intentStructHash(intent);
+    }
+
     /**
      * Public wrapper over the internal digest computation — the authoritative
      * definition shared with the JS side (hashIntentDigest). Exposed so the
      * Foundry suite and the JS golden-vector tests can pin the exact digest.
      */
-    function hashIntent(IntentFields calldata intent) external pure returns (bytes32) {
+    function hashIntent(IntentFields calldata intent) external view returns (bytes32) {
         return _hashIntent(intent);
     }
 
     // ── INTERNAL ──────────────────────────────────────────────────────────
 
-    function _hashIntent(IntentFields memory intent) internal pure returns (bytes32) {
+    function _hashIntent(IntentFields memory intent) internal view returns (bytes32) {
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator(), _intentStructHash(intent)));
+    }
+
+    function _intentStructHash(IntentFields memory intent) internal pure returns (bytes32) {
         return keccak256(
-            abi.encodePacked(
+            abi.encode(
+                INTENT_TYPEHASH,
                 keccak256(bytes(intent.action)),
                 keccak256(bytes(intent.chain)),
                 keccak256(bytes(intent.asset)),
@@ -395,7 +484,7 @@ contract SmartAccount {
                 keccak256(bytes(intent.agentId)),
                 intent.sessionIssuedAt,
                 intent.sessionExpiresAt,
-                intent.sessionId // raw bytes32 — matches the JS canonical digest
+                intent.sessionId
             )
         );
     }
@@ -470,42 +559,41 @@ contract SmartAccount {
         return false;
     }
 
-    function _rollWindow(bytes32 sessionId) internal {
-        uint256 start = sessionWindowStart[sessionId];
-        if (start == 0 || block.timestamp - start >= DAY_WINDOW) {
-            sessionWindowStart[sessionId] = block.timestamp;
-            sessionSpentThisWindow[sessionId] = 0;
+    function _currentEpoch() internal view returns (uint256) {
+        return block.timestamp / BUCKET_SIZE;
+    }
+
+    /**
+     * Sum the buckets that overlap the last 24h, counting each in FULL.
+     * At epoch `e` the overlapping buckets are e-24 .. e (25 of them), which
+     * covers at least the true interval (now - 24h, now], so the returned sum
+     * is an upper bound on any real 24h spend — the hard-bound guarantee.
+     * Slots carry an epoch tag, so a ring slot reused after 25 epochs reads
+     * as empty instead of leaking an old value.
+     */
+    function _windowSpent(BucketRing storage ring, uint256 e) internal view returns (uint256 sum) {
+        uint256 start = e >= 24 ? e - 24 : 0;
+        for (uint256 k = start; k <= e; k++) {
+            uint256 idx = k % BUCKET_COUNT;
+            if (ring.epoch[idx] == k) sum += ring.spent[idx];
         }
     }
 
-    function _rollAccountWindow() internal {
-        if (accountWindowStart == 0 || block.timestamp - accountWindowStart >= DAY_WINDOW) {
-            accountWindowStart = block.timestamp;
-            accountSpentThisWindow = 0;
+    function _addToBucket(BucketRing storage ring, uint256 e, uint256 amount) internal {
+        uint256 idx = e % BUCKET_COUNT;
+        if (ring.epoch[idx] != e) {
+            ring.epoch[idx] = e;
+            ring.spent[idx] = 0;
         }
+        ring.spent[idx] += amount;
     }
 
     function _blockTimestampMs() internal view returns (uint256) {
         return block.timestamp * MILLIS_PER_SECOND;
     }
 
-    function _currentAccountSpent() internal view returns (uint256) {
-        if (accountWindowStart == 0 || block.timestamp - accountWindowStart >= DAY_WINDOW) {
-            return 0;
-        }
-        return accountSpentThisWindow;
-    }
-
     function _currentAccountRemaining() internal view returns (uint256) {
-        uint256 spent = _currentAccountSpent();
+        uint256 spent = _windowSpent(_accountRing, _currentEpoch());
         return accountMaxDaily > spent ? accountMaxDaily - spent : 0;
-    }
-
-    function _currentSessionSpent(bytes32 sessionId) internal view returns (uint256) {
-        uint256 start = sessionWindowStart[sessionId];
-        if (start == 0 || block.timestamp - start >= DAY_WINDOW) {
-            return 0;
-        }
-        return sessionSpentThisWindow[sessionId];
     }
 }

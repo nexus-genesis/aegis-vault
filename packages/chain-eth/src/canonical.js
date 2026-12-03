@@ -10,25 +10,34 @@
  *   1. The canonical intent/session payload shape (canonicalizeAssetIntent in
  *      aegis-agent-sdk).
  *   2. The 32-byte digest those fields hash into (Solidity `_hashIntent` ≡
- *      `hashIntentDigest` here) — every element is exactly 32 bytes, so
- *      `abi.encodePacked` in Solidity and the concatenation here are
- *      identical, with no ambiguity.
- *   3. The secp256k1 signature format: plain `(r, s, v)` over the digest, no
- *      EIP-191 prefix, low-S normalized (EIP-2), matching the contract's
- *      `_recover`.
+ *      `hashIntentDigest` here) — built as EIP-712 typed data (domain +
+ *      structHash) exactly as the contract does.
+ *   3. The secp256k1 signature format: plain `(r, s, v)` over the digest
+ *      (`"\x19\x01"` is part of the EIP-712 digest, no extra EIP-191 prefix),
+ *      low-S normalized (EIP-2), matching the contract's `_recover`.
  *
- * DIGEST (field order fixed — DO NOT reorder):
- *     digest = keccak256(concat(
+ * DIGEST (EIP-712 typed data — v2; DO NOT reorder):
+ *     domain   = { name: "AegisVault", version: "2",
+ *                  chainId, verifyingContract }
+ *     digest   = keccak256("\x19\x01" || domainSeparator || structHash)
+ *     structHash = keccak256(concat(
+ *         INTENT_TYPEHASH,
  *         keccak256(action), keccak256(chain), keccak256(asset), uint256(amount),
  *         keccak256(recipient), keccak256(contract), keccak256(method),
  *         uint256(nonce), keccak256(agentId), uint256(sessionIssuedAt),
  *         uint256(sessionExpiresAt), bytes32(sessionId)
  *     ))
  *
+ * The domain binds the digest to a specific chain AND a specific verifying
+ * contract (the Smart Account), so a signature captured on one chain/account
+ * cannot be replayed on another (H-2). `contract` in the canonical payload
+ * maps 1:1 to the Solidity struct field `contractAddr`.
+ *
  * FAIL-CLOSED: `hashIntentDigest` throws when the payload is missing a
- * required field (amount / nonce / sessionId), because a digest computed over
- * a silently-defaulted value would let a caller sign a weaker preimage than
- * the contract enforces.
+ * required field (amount / nonce / sessionId) OR when the EIP-712 domain is
+ * missing chainId / verifyingContract — a digest computed over a silently
+ * defaulted value would let a caller sign a weaker preimage than the contract
+ * enforces.
  *
  * SECURITY INVARIANTS (SECURITY_INVARIANTS.md):
  *   INV-002 amount binding — amount is one of the signed digest fields; the
@@ -87,6 +96,36 @@ function toBytes32(sessionId) {
 }
 
 /**
+ * 20-byte address (hex) → 32-byte ABI word (left-padded), matching Solidity
+ * `abi.encode(..., address)`. Fail-closed on malformed input.
+ */
+function toAddress(address) {
+  const hex = String(address ?? '').replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{40}$/.test(hex)) {
+    throw new Error(`verifyingContract must be a 20-byte address, got: ${address}`);
+  }
+  return Buffer.concat([Buffer.alloc(12), Buffer.from(hex, 'hex')]);
+}
+
+// ─── EIP-712 domain / type hashes (mirror SmartAccount.sol) ─────────────
+
+export const EIP712_DOMAIN_NAME = 'AegisVault';
+export const EIP712_DOMAIN_VERSION = '2';
+
+const DOMAIN_TYPEHASH = keccak_256(
+  Buffer.from('EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)', 'utf8')
+);
+
+const INTENT_TYPEHASH = keccak_256(
+  Buffer.from(
+    'Intent(string action,string chain,string asset,uint256 amount,string recipient,'
+      + 'string contractAddr,string method,uint256 nonce,string agentId,'
+      + 'uint256 sessionIssuedAt,uint256 sessionExpiresAt,bytes32 sessionId)',
+    'utf8'
+  )
+);
+
+/**
  * Fail-closed on a canonical string field. `hashString` must never silently
  * coerce undefined/null to '' — that would let a caller sign a collapsed
  * preimage (e.g. action:undefined hashing identically to action:'') and
@@ -101,14 +140,13 @@ function requireString(canonical, name, value) {
 // ─── Digest (cross-language with Solidity _hashIntent) ───────────────────
 
 /**
- * Compute the canonical 32-byte intent digest — the signature preimage.
- * Must produce the exact same value as SmartAccount.hashIntent (Solidity).
- *
- * @param {object} canonical - canonicalizeAssetIntent() output
- * @returns {string} '0x' + 64 hex chars
- * @throws when amount / nonce / sessionId are missing or malformed
+ * Validate a canonical intent and return the 12 EIP-712 struct members
+ * (already encoded to 32-byte words, dynamic strings keccak-hashed).
+ * Fail-closed with a named reason — a digest computed over a silently
+ * defaulted field would let a caller sign a weaker preimage than the contract
+ * enforces (INV-002 amount / INV-003 session / INV-007 nonce).
  */
-export function hashIntentDigest(canonical) {
+function intentMembers(canonical) {
   if (!canonical || typeof canonical !== 'object' || Array.isArray(canonical)) {
     throw new Error('hashIntentDigest requires a canonical intent payload');
   }
@@ -136,7 +174,7 @@ export function hashIntentDigest(canonical) {
   if (canonical.sessionExpiresAt === undefined || canonical.sessionExpiresAt === null) {
     throw new Error('hashIntentDigest: missing sessionExpiresAt (INV-003)');
   }
-  const parts = [
+  return [
     hashString(canonical.action),
     hashString(canonical.chain),
     hashString(canonical.asset),
@@ -150,7 +188,73 @@ export function hashIntentDigest(canonical) {
     toU256(canonical.sessionExpiresAt),
     toBytes32(canonical.sessionId),
   ];
+}
+
+/**
+ * EIP-712 struct hash of the intent — the domain-independent half of the
+ * digest (mirrors SmartAccount.intentStructHash).
+ *
+ * @param {object} canonical - canonicalizeAssetIntent() output
+ * @returns {string} '0x' + 64 hex chars
+ */
+export function hashIntentStruct(canonical) {
+  const parts = [INTENT_TYPEHASH, ...intentMembers(canonical)];
   return '0x' + Buffer.from(keccak_256(Buffer.concat(parts))).toString('hex');
+}
+
+/**
+ * EIP-712 domain separator for { chainId, verifyingContract }.
+ * Name/version default to the protocol constants but may be overridden for
+ * test vectors (mirrors SmartAccount.domainSeparatorFor).
+ *
+ * @param {{chainId: number|string|bigint, verifyingContract: string,
+ *          name?: string, version?: string}} domain
+ * @returns {string} '0x' + 64 hex chars
+ */
+export function domainSeparator(domain) {
+  if (!domain || typeof domain !== 'object') {
+    throw new Error('EIP-712 domain required: { chainId, verifyingContract }');
+  }
+  const { chainId, verifyingContract } = domain;
+  const name = domain.name ?? EIP712_DOMAIN_NAME;
+  const version = domain.version ?? EIP712_DOMAIN_VERSION;
+  if (chainId === undefined || chainId === null || String(chainId).trim() === '') {
+    throw new Error('EIP-712 domain requires chainId');
+  }
+  if (verifyingContract === undefined || verifyingContract === null || verifyingContract === '') {
+    throw new Error('EIP-712 domain requires verifyingContract');
+  }
+  return '0x' + Buffer.from(keccak_256(Buffer.concat([
+    DOMAIN_TYPEHASH,
+    hashString(name),
+    hashString(version),
+    toU256(chainId),
+    toAddress(verifyingContract),
+  ]))).toString('hex');
+}
+
+/**
+ * Compute the canonical 32-byte intent digest — the signature preimage.
+ * Must produce the exact same value as SmartAccount.hashIntent (Solidity).
+ *
+ * @param {object} canonical - canonicalizeAssetIntent() output
+ * @param {{chainId: number|string|bigint, verifyingContract: string,
+ *          name?: string, version?: string}} domain - EIP-712 domain
+ * @returns {string} '0x' + 64 hex chars
+ * @throws when amount / nonce / sessionId are missing, malformed, or the
+ *         EIP-712 domain is absent (no un-domain-separated fallback exists).
+ */
+export function hashIntentDigest(canonical, domain) {
+  if (!domain || typeof domain !== 'object') {
+    throw new Error(
+      'hashIntentDigest requires an EIP-712 domain { chainId, verifyingContract } (no v1 fallback)'
+    );
+  }
+  const structHash = Buffer.from(hashIntentStruct(canonical).slice(2), 'hex');
+  const sep = Buffer.from(domainSeparator(domain).slice(2), 'hex');
+  return '0x' + Buffer.from(
+    keccak_256(Buffer.concat([Buffer.from([0x19, 0x01]), sep, structHash]))
+  ).toString('hex');
 }
 
 // ─── ECDSA sign / verify over the raw digest ─────────────────────────────
@@ -158,7 +262,8 @@ export function hashIntentDigest(canonical) {
 /**
  * Sign the canonical digest with a secp256k1 private key (RFC 6979
  * deterministic, low-S) → 65-byte `(r || s || v)` signature. This is exactly
- * the shape SmartAccount._recover expects; no EIP-191 prefix is applied.
+ * the shape SmartAccount._recover expects; the EIP-712 "\x19\x01" prefix is
+ * already part of the digest, so no extra EIP-191 prefix is applied.
  *
  * @param {string} digestHex - 32-byte digest ('0x' + 64 hex)
  * @param {string|Buffer} privateKeyHex - secp256k1 private key
@@ -231,7 +336,7 @@ export function addressForPrivateKey(privateKeyHex) {
 
 /**
  * Official Smart Account signing path: build the canonical payload from a
- * session + asset intent, hash the fixed 12-field digest, and sign that raw
+ * session + asset intent, hash the EIP-712 typed data, and sign that raw
  * digest with the agent's EVM key.
  *
  * This is the JS-side companion to SmartAccount.hashIntent/executeFromAgent:
@@ -241,11 +346,13 @@ export function addressForPrivateKey(privateKeyHex) {
  * @param {object} opts.session - session token (canonicalizeAssetIntent input)
  * @param {object} opts.intent - structured asset intent (must include nonce)
  * @param {string|Buffer} opts.privateKeyHex - secp256k1 private key
+ * @param {{chainId: number|string|bigint, verifyingContract: string}} opts.domain
+ *   EIP-712 domain of the target Smart Account (required — no v1 fallback)
  * @returns {{ payload: object, digest: string, signature: string }}
  */
-export function signSmartAccountIntent({ session, intent, privateKeyHex } = {}) {
+export function signSmartAccountIntent({ session, intent, privateKeyHex, domain } = {}) {
   const payload = canonicalizeAssetIntent(session, intent);
-  const digest = hashIntentDigest(payload);
+  const digest = hashIntentDigest(payload, domain);
   const signature = signIntentDigest(digest, privateKeyHex);
   return { payload, digest, signature };
 }
@@ -260,11 +367,13 @@ export function signSmartAccountIntent({ session, intent, privateKeyHex } = {}) 
  * @param {object} [opts.payload] - canonical payload
  * @param {object} [opts.session] - session token if payload omitted
  * @param {object} [opts.intent] - structured asset intent if payload omitted
+ * @param {{chainId: number|string|bigint, verifyingContract: string}} opts.domain
+ *   EIP-712 domain of the target Smart Account (required — no v1 fallback)
  * @returns {{ valid: boolean, payload: object, digest: string }}
  */
-export function verifySmartAccountIntent({ address, signature, payload, session, intent } = {}) {
+export function verifySmartAccountIntent({ address, signature, payload, session, intent, domain } = {}) {
   const canonical = payload || canonicalizeAssetIntent(session, intent);
-  const digest = hashIntentDigest(canonical);
+  const digest = hashIntentDigest(canonical, domain);
   return {
     valid: verifyIntentDigest(address, digest, signature),
     payload: canonical,
@@ -274,6 +383,10 @@ export function verifySmartAccountIntent({ address, signature, payload, session,
 
 export default {
   hashIntentDigest,
+  hashIntentStruct,
+  domainSeparator,
+  EIP712_DOMAIN_NAME,
+  EIP712_DOMAIN_VERSION,
   signIntentDigest,
   verifyIntentDigest,
   addressForPrivateKey,

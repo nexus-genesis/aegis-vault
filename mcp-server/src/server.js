@@ -958,6 +958,9 @@ async function handleSmartAccountSetup(args) {
       issuedAt: resolvedIssuedAt,
       expiresAt: resolvedExpiresAt,
       chainUrl: env.chainUrl,
+      // EIP-712 domain: sign intents with { chainId, verifyingContract } so the
+      // digest binds THIS chain and THIS account (v2 — no v1 fallback).
+      domain: await entry.conn.domain(),
       onChain: true,
       // External review 2026-08-24: make the chain mode unmistakable for LLM
       // callers — an ephemeral in-process chain provides NO persistent on-chain
@@ -1030,7 +1033,7 @@ async function handleSmartAccountPreview(args) {
   let res = null;
   let digest = null;
   try {
-    digest = await smartAccount.hashIntentDigest(payload);
+    digest = await smartAccount.hashIntentDigest(payload, await conn.domain());
   } catch {
     digest = null;
   }
@@ -1062,6 +1065,7 @@ async function handleSmartAccountPreview(args) {
       amount: String(amount),
       digest,
       payload,
+      domain: await conn.domain(),
       simulation,
       session: {
         agentId: s.agentId,
@@ -1129,7 +1133,7 @@ async function handleSmartAccountExecute(args) {
   // so hashIntentDigest yields the exact signed digest.
   let payloadDigest = null;
   try {
-    payloadDigest = await smartAccount.hashIntentDigest(payload);
+    payloadDigest = await smartAccount.hashIntentDigest(payload, await conn.domain());
   } catch {
     payloadDigest = null;
   }
@@ -1343,6 +1347,8 @@ async function handleSmartAccountEstimateLoss(args) {
     accountMaxDaily: accountCeiling !== null && accountCeiling !== undefined ? accountCeiling.toString() : null,
     accountRemaining: accountRemaining !== null && accountRemaining !== undefined ? accountRemaining.toString() : null,
     sessionMaxLoss: sessionMax !== undefined && sessionMax !== null ? sessionMax.toString() : null,
+    // EIP-712 domain for signing intents against this account.
+    domain: await conn.domain(),
   }, null, 2) }] };
 }
 

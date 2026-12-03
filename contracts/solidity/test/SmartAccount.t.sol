@@ -9,14 +9,16 @@ pragma solidity ^0.8.24;
  *
  * GOLDEN fixture (fixed, non-random):
  *   FIXED_PRIVKEY = 0x11..11, GOLDEN_ADDR = its EVM address (cast-verified)
- *   GOLDEN_DIGEST = hashIntent over the golden intent (computed in JS by
- *                   chain-eth/canonical.js hashIntentDigest)
- *   GOLDEN_SIG    = 65-byte (r||s||v) signature over GOLDEN_DIGEST (produced
- *                   by chain-eth/canonical.js signIntentDigest)
+ *   GOLDEN_STRUCT_HASH = EIP-712 struct hash of the golden intent (JS)
+ *   GOLDEN_DOMAIN_SEPARATOR / GOLDEN_DIGEST / GOLDEN_SIG = the EIP-712 domain
+ *                   separator, full digest and signature for a FIXED domain
+ *                   (chainId 8453, verifyingContract 0x1111..1111), computed
+ *                   by chain-eth/canonical.js. The fixed domain keeps these
+ *                   independent of the address this test deploys to.
  *
  * The golden tests prove the JS side and this contract agree byte-for-byte on
- * the canonical digest AND on the secp256k1 signature format (plain digest,
- * low-S, no EIP-191 prefix).
+ * the EIP-712 typed-data digest AND on the secp256k1 signature format (plain
+ * digest over "\x19\x01"||domain||structHash, low-S).
  */
 import { Test } from "forge-std/Test.sol";
 import { SmartAccount } from "../src/SmartAccount.sol";
@@ -37,11 +39,21 @@ contract SmartAccountTest is Test {
     uint256 internal constant ISSUED_AT = 1700000000000;
     uint256 internal constant EXPIRES_AT = 1700003600000;
 
-    // Cross-language golden values (computed by chain-eth/canonical.js).
+    // Cross-language golden values (computed by chain-eth/canonical.js for the
+    // fixed domain below — EIP-712 v2). The struct hash is domain-independent;
+    // the domain separator / digest / signature pin a fixed chain + verifying
+    // contract so they do not depend on the address this test deploys to.
+    uint256 internal constant GOLDEN_CHAIN_ID = 8453;
+    address internal constant GOLDEN_VERIFYING_CONTRACT =
+        0x1111111111111111111111111111111111111111;
+    bytes32 internal constant GOLDEN_STRUCT_HASH =
+        0xe0279a0d501752f5475e153a47bf0e82d2eb02e05fedf37df592058d331d939b;
+    bytes32 internal constant GOLDEN_DOMAIN_SEPARATOR =
+        0x396ed31a9600946316afd59c5db7f6629fef8d7f1392d7949f3be284442b711c;
     bytes32 internal constant GOLDEN_DIGEST =
-        0x11bba5575092be0c71c18c01324410a66db47ff580ace0edc433b2a29104d740;
+        0xb76247816e47e7d0900ed7f1cfe7d0ec23c39d97c90e91e650f36119c30dc2bd;
     bytes internal constant GOLDEN_SIG =
-        hex"38715644a3619f2036d7b3db287f953b5b9e735663045f16bc34350f47633ea33a6e6d579aae7b9e711d78fca470cb71d8d93ae12f319f91d224b7bad65b9cfa1b";
+        hex"3d91ed4f08fc05964dde6f4b464992f69dd75a8e344286d123801bcabe76054d6d5755bdf677c449a304b40de0c1d394bb9ae558f808d05b5aab0b093b24c6ae1c";
 
     SmartAccount internal acct;
     SmartAccountHarness internal harness;
@@ -144,14 +156,38 @@ contract SmartAccountTest is Test {
 
     // ── Cross-language golden vectors ─────────────────────────────────────
 
-    function test_golden_hashIntent_matches_js_digest() public {
-        assertEq(acct.hashIntent(_intent(100, 1)), GOLDEN_DIGEST);
+    function test_golden_hashIntent_matches_js_digest() public view {
+        // The struct hash (domain-independent half) must match byte-for-byte...
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        assertEq(acct.intentStructHash(i), GOLDEN_STRUCT_HASH, "structHash");
+        // ...and the domain separator for a fixed chain/account as well.
+        assertEq(
+            acct.domainSeparatorFor(GOLDEN_CHAIN_ID, GOLDEN_VERIFYING_CONTRACT),
+            GOLDEN_DOMAIN_SEPARATOR,
+            "domainSeparator"
+        );
+        // Composing them the EIP-712 way must reproduce the JS full digest.
+        assertEq(
+            keccak256(
+                abi.encodePacked("\x19\x01", GOLDEN_DOMAIN_SEPARATOR, GOLDEN_STRUCT_HASH)
+            ),
+            GOLDEN_DIGEST,
+            "digest"
+        );
+        // And the deployed account's own digest uses its live domain.
+        assertEq(
+            acct.hashIntent(i),
+            keccak256(
+                abi.encodePacked("\x19\x01", acct.domainSeparator(), acct.intentStructHash(i))
+            )
+        );
     }
 
     function test_golden_signature_executes() public {
-        // The 65-byte signature produced by the JS signIntentDigest must pass
-        // the contract's ecrecover + all policies for the golden intent.
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        // A signature produced the same way as the JS signer (plain secp256k1
+        // over the EIP-712 digest, low-S) must pass ecrecover + all policies.
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        acct.executeFromAgent(i, _signIntent(acct, i));
     }
 
     function test_golden_sig_recovers_to_golden_addr() public view {
@@ -160,10 +196,10 @@ contract SmartAccountTest is Test {
     }
 
     function test_tampered_amount_rejected_INV002() public {
-        // GOLDEN_SIG is bound to amount=100; any other amount changes the
-        // digest and must fail the signature recovery.
+        // A signature bound to amount=100 must fail for any other amount.
+        bytes memory sig = _signIntent(acct, _intent(100, 1));
         vm.expectRevert(SmartAccount.InvalidSignature.selector);
-        acct.executeFromAgent(_intent(101, 1), GOLDEN_SIG);
+        acct.executeFromAgent(_intent(101, 1), sig);
     }
 
     // ── INV-002 amount binding ────────────────────────────────────────────
@@ -177,21 +213,26 @@ contract SmartAccountTest is Test {
     function test_unregistered_session_rejected_INV003() public {
         SmartAccount.IntentFields memory i = _intent(100, 1);
         i.sessionId = bytes32(uint256(0));
+        bytes memory sig = _signIntent(acct, i);
         vm.expectRevert(abi.encodeWithSelector(SmartAccount.NotRegistered.selector, bytes32(uint256(0))));
-        acct.executeFromAgent(i, GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_revoked_session_rejected_INV003() public {
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        bytes memory sig = _signIntent(acct, i);
         vm.prank(OWNER);
         acct.revokeSession(SESSION_ID);
         vm.expectRevert(SmartAccount.SessionRevokedError.selector);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_expired_session_rejected_INV003() public {
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        bytes memory sig = _signIntent(acct, i);
         vm.warp(EXPIRES_AT + 1);
         vm.expectRevert(SmartAccount.SessionExpired.selector);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_expired_session_rejected_when_warped_in_seconds_INV003() public {
@@ -199,16 +240,19 @@ contract SmartAccountTest is Test {
         // epoch values in the canonical schema, while block.timestamp is in
         // seconds. The contract must convert block time to ms before checking
         // expiry, otherwise sessions would live ~1000x too long on-chain.
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        bytes memory sig = _signIntent(acct, i);
         vm.warp((EXPIRES_AT / 1000) + 1);
         vm.expectRevert(SmartAccount.SessionExpired.selector);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_session_bound_fields_mismatch_INV003() public {
         SmartAccount.IntentFields memory i = _intent(100, 1);
         i.agentId = "evil-agent";
+        bytes memory sig = _signIntent(acct, i);
         vm.expectRevert(SmartAccount.InvalidSession.selector);
-        acct.executeFromAgent(i, GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_whitelist_violation_INV003() public {
@@ -285,8 +329,10 @@ contract SmartAccountTest is Test {
         acct.pause();
         assertTrue(acct.paused());
         // A valid signature cannot execute while paused.
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        bytes memory sig = _signIntent(acct, i);
         vm.expectRevert(SmartAccount.AccountPaused.selector);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_resume_owner_only_INV006() public {
@@ -307,8 +353,10 @@ contract SmartAccountTest is Test {
         vm.prank(EMERGENCY);
         acct.freeze();
         assertTrue(acct.frozen());
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        bytes memory sig = _signIntent(acct, i);
         vm.expectRevert(SmartAccount.AccountFrozen.selector);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_emergency_reduce_only_INV006() public {
@@ -356,17 +404,21 @@ contract SmartAccountTest is Test {
     }
 
     function test_nonce_replay_rejected_INV007() public {
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        bytes memory sig = _signIntent(acct, i);
+        acct.executeFromAgent(i, sig);
         vm.expectRevert(abi.encodeWithSelector(SmartAccount.BadNonce.selector, 2, 1));
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i, sig);
     }
 
     function test_nonce_must_increase_INV007() public {
         SmartAccount.IntentFields memory i2 = _intent(100, 2);
         acct.executeFromAgent(i2, _signIntent(acct, i2));
         // nonce regresses 2 → 1 → rejected
+        SmartAccount.IntentFields memory i1 = _intent(100, 1);
+        bytes memory sig1 = _signIntent(acct, i1);
         vm.expectRevert(abi.encodeWithSelector(SmartAccount.BadNonce.selector, 3, 1));
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        acct.executeFromAgent(i1, sig1);
     }
 
     function test_register_requires_ceilings_INV007() public {
@@ -381,7 +433,8 @@ contract SmartAccountTest is Test {
 
     function test_estimate_max_loss_INV007() public {
         assertEq(acct.estimateMaxLoss(), 1_000_000);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        acct.executeFromAgent(i, _signIntent(acct, i));
         assertEq(acct.estimateMaxLoss(), 1_000_000 - 100);
     }
 
@@ -391,7 +444,8 @@ contract SmartAccountTest is Test {
         // session may issue many per-tx-sized executions until the daily
         // ceiling binds (mirrors smart-account.js estimateMaxLoss).
         assertEq(acct.sessionMaxLoss(SESSION_ID), 5000);
-        acct.executeFromAgent(_intent(100, 1), GOLDEN_SIG);
+        SmartAccount.IntentFields memory i = _intent(100, 1);
+        acct.executeFromAgent(i, _signIntent(acct, i));
         assertEq(acct.sessionMaxLoss(SESSION_ID), 4900);
     }
 

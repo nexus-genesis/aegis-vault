@@ -133,12 +133,13 @@ export async function verifySmartAccountIntent(opts) {
 }
 
 /**
- * Hash the canonical 12-field intent digest (cross-language with Solidity).
+ * Hash the canonical 12-field intent digest (EIP-712 typed data; cross-language
+ * with Solidity). Requires the domain { chainId, verifyingContract }.
  * @see aegis-chain-eth hashIntentDigest
  */
-export async function hashIntentDigest(canonical) {
+export async function hashIntentDigest(canonical, domain) {
   const mod = await loadChainEth();
-  return mod.hashIntentDigest(canonical);
+  return mod.hashIntentDigest(canonical, domain);
 }
 
 /**

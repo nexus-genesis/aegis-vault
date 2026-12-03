@@ -200,7 +200,8 @@ test('offline sign → broadcast executeFromAgent → on-chain state', onChain, 
       whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
     });
 
-    // Offline sign (agent key; no chain interaction).
+    // Offline sign (agent key; no chain interaction). The EIP-712 domain is
+    // the live chain id + account address, so the digest binds this account.
     const signed = signSmartAccountIntent({
       session,
       intent: {
@@ -208,6 +209,7 @@ test('offline sign → broadcast executeFromAgent → on-chain state', onChain, 
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
+      domain: await conn.domain(),
     });
 
     // Cross-check the on-chain digest BEFORE broadcasting.
@@ -266,6 +268,7 @@ test('simulateExecuteFromAgent decodes typed reverts (INV-007/003/005/002)', onC
       whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0xToken'], allowedMethods: ['transfer'], allowedRecipients: ['0xRecipient'] },
     });
 
+    const domain = await conn.domain();
     const sign = (overrides) => signSmartAccountIntent({
       session,
       intent: {
@@ -274,6 +277,7 @@ test('simulateExecuteFromAgent decodes typed reverts (INV-007/003/005/002)', onC
         ...overrides,
       },
       privateKeyHex: AGENT_PK,
+      domain,
     });
 
     // Valid first — simulate OK.
@@ -305,6 +309,7 @@ test('simulateExecuteFromAgent decodes typed reverts (INV-007/003/005/002)', onC
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
+      domain,
     });
     const unreg = await conn.simulateExecuteFromAgent({ payload: otherSig.payload, signature: otherSig.signature });
     assert.equal(unreg.ok, false);
@@ -379,6 +384,7 @@ test('emergency brake: pause/freeze/resume/unfreeze + reduce-only limit', onChai
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
+      domain: await conn.domain(),
     });
     const sig = { payload: signed.payload, signature: signed.signature };
 
@@ -469,6 +475,7 @@ test('session expiry enforced on-chain (INV-003) via advanceTime', onChain, asyn
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
+      domain: await conn.domain(),
     });
 
     // Valid now.
@@ -511,11 +518,13 @@ test('payloadDigest / intentToStruct consistent with contract hashIntent', onCha
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '7',
       },
       privateKeyHex: AGENT_PK,
+      domain: await conn.domain(),
     });
 
     // Three independent computations must agree.
-    const js = hashIntentDigest(signed.payload);
-    const js2 = payloadDigest(signed.payload);
+    const domain = await conn.domain();
+    const js = hashIntentDigest(signed.payload, domain);
+    const js2 = payloadDigest(signed.payload, domain);
     const chainDigest = await conn.hashIntent(signed.payload);
     assert.equal(js, signed.digest);
     assert.equal(js2, signed.digest);
@@ -597,6 +606,7 @@ test('createChainConnection attaches to a deployed contract; revoke + typed priv
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '1',
       },
       privateKeyHex: AGENT_PK,
+      domain: await conn.domain(),
     });
     const exec = await conn.executeFromAgent({ payload: signed.payload, signature: signed.signature });
     assert.equal(exec.ok, true, exec.reason ?? 'execute via attached connection failed');
@@ -614,6 +624,7 @@ test('createChainConnection attaches to a deployed contract; revoke + typed priv
         recipient: '0xRecipient', contract: '0xToken', method: 'transfer', nonce: '2',
       },
       privateKeyHex: AGENT_PK,
+      domain: await conn.domain(),
     });
     const sim = await conn.simulateExecuteFromAgent({ payload: signed2.payload, signature: signed2.signature });
     assert.equal(sim.ok, false);

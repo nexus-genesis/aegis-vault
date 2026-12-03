@@ -38,11 +38,13 @@ import {
  * @param {object} opts - same shape as createSmartAccount
  * @param {string} opts.owner - owner identity (privileged caller)
  * @param {string} opts.emergencyKey - brake-only emergency identity
- * @param {object} [opts.policy] - { type:'limit', maxPerTx, maxDaily } or unlimited
+ * @param {object} [opts.policy] - { type:'limit', maxPerTx, maxDaily } (0 = stop)
  * @param {number} [opts.dayWindowMs] - cumulative spend window (default 24h)
+ * @param {{chainId: number|string|bigint, verifyingContract: string}} [opts.domain]
+ *   EIP-712 domain of the target Smart Account (required for the EVM path)
  */
-export function createSmartAccountClient({ owner, emergencyKey, policy, dayWindowMs } = {}) {
-  const account = createSmartAccount({ owner, emergencyKey, policy, dayWindowMs });
+export function createSmartAccountClient({ owner, emergencyKey, policy, dayWindowMs, domain } = {}) {
+  const account = createSmartAccount({ owner, emergencyKey, policy, dayWindowMs, domain });
 
   return {
     /** The raw SmartAccount engine (advanced use; most callers won't need it). */
@@ -61,16 +63,16 @@ export function createSmartAccountClient({ owner, emergencyKey, policy, dayWindo
      * signature). Does NOT execute anything; returns the payload/digest/
      * signature for inspection or external submission.
      */
-    prepareIntent({ session, intent, privateKeyHex } = {}) {
-      return signSmartAccountIntent({ session, intent, privateKeyHex });
+    prepareIntent({ session, intent, privateKeyHex, domain: d } = {}) {
+      return signSmartAccountIntent({ session, intent, privateKeyHex, domain: d ?? domain });
     },
 
     /**
      * Verify a prepared signature against an EVM address (self-check before
      * submission). Convenience mirror of verifySmartAccountIntent.
      */
-    verify({ address, signature, payload, session, intent } = {}) {
-      return verifySmartAccountIntent({ address, signature, payload, session, intent });
+    verify({ address, signature, payload, session, intent, domain: d } = {}) {
+      return verifySmartAccountIntent({ address, signature, payload, session, intent, domain: d ?? domain });
     },
 
     /**
@@ -86,8 +88,8 @@ export function createSmartAccountClient({ owner, emergencyKey, policy, dayWindo
      * @param {string} opts.sessionId - registered session id
      * @param {string|number} opts.nonce - anti-replay counter
      */
-    async execute({ session, intent, privateKeyHex, claimedAmount, sessionId, nonce } = {}) {
-      const signed = signSmartAccountIntent({ session, intent, privateKeyHex });
+    async execute({ session, intent, privateKeyHex, claimedAmount, sessionId, nonce, domain: d } = {}) {
+      const signed = signSmartAccountIntent({ session, intent, privateKeyHex, domain: d ?? domain });
       return account.executeFromAgent({
         payload: signed.payload,
         signature: signed.signature,

@@ -42,9 +42,10 @@ const INTENT = {
   sessionExpiresAt: 1700003600000,
 };
 
-const INTENT_DIGEST = '0x8c471cd8cead4961fe8cba30a1785bd830f80e26be5422267df6bc25bd7db284';
+const INTENT_DIGEST = '0x58d15e5ecf12053c8eaf6f1474ad6b45f68d407cf33822af233adf4cc55e5f35';
 const INTENT_SIG =
-  '0xd624fc480c19c2daf6ce3ee2d04978291e8f28f90a1008126769d72065e56eac211e442501677eed3b3b131628d9a24fafd30a16ccffc272156a4ae9e1512f571b';
+  '0xa8d94755e0543ee4dad2e48d0d305d58f1bc9638309cf5d9e925e3b2199c6b847d0e65f6d8fdc3a3860e57d094cdfb0da720c59199c7ea0744a1432cdd5d17cf1c';
+const INTENT_DOMAIN = { chainId: 84532, verifyingContract: '0x00000000000000000000000000000000000000ac' };
 
 const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
@@ -214,12 +215,12 @@ async function verifiedMandate() {
 async function authorize(overrides = {}, opts = {}) {
   const mandate = await verifiedMandate();
   const intent = { ...INTENT, ...overrides };
-  const signature = opts.signature || signIntentDigest(hashIntentDigest(intent), AGENT_KEY);
+  const signature = opts.signature || signIntentDigest(hashIntentDigest(intent, INTENT_DOMAIN), AGENT_KEY);
   return verifyAuthorization({ mandate, intent, signature, recipient: intent.recipient, nonceHighWater: 0, dailySpent: 0, ...opts });
 }
 
 test('§14.3 authorization verifies against the mandate', async () => {
-  assert.equal(hashIntentDigest(INTENT), INTENT_DIGEST);
+  assert.equal(hashIntentDigest(INTENT, INTENT_DOMAIN), INTENT_DIGEST);
   const result = await authorize({}, { signature: INTENT_SIG });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.digest, INTENT_DIGEST);

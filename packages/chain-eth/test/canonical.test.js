@@ -3,10 +3,10 @@
  *
  * Pins the cross-language protocol shared with contracts/solidity/src/
  * SmartAccount.sol:
- *   - hashIntentDigest  ≡ SmartAccount._hashIntent  (keccak256 over the fixed
- *                         12-field preimage; every element is exactly 32 bytes)
+ *   - hashIntentDigest  ≡ SmartAccount._hashIntent  (EIP-712 typed data:
+ *                         "\x19\x01" || domainSeparator || structHash)
  *   - signIntentDigest  ≡ plain secp256k1 (r||s||v) over the digest — low-S,
- *                         NO EIP-191 prefix, matching SmartAccount._recover
+ *                         no extra EIP-191 prefix, matching SmartAccount._recover
  *   - verifyIntentDigest≡ SmartAccount._recover + address comparison
  *
  * GOLDEN_* constants are the exact fixture baked into the Foundry suite
@@ -18,6 +18,8 @@ import assert from 'node:assert/strict';
 
 import {
   hashIntentDigest,
+  hashIntentStruct,
+  domainSeparator,
   signIntentDigest,
   verifyIntentDigest,
   addressForPrivateKey,
@@ -29,8 +31,12 @@ import { canonicalizeAssetIntent } from 'aegis-agent-sdk';
 // ─── Golden fixture (fixed, non-random — mirrors SmartAccount.t.sol) ─────
 const FIXED_PRIVKEY = '0x' + '11'.repeat(32);
 const GOLDEN_ADDR = '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A';
-const GOLDEN_DIGEST = '0x11bba5575092be0c71c18c01324410a66db47ff580ace0edc433b2a29104d740';
-const GOLDEN_SIG = '0x38715644a3619f2036d7b3db287f953b5b9e735663045f16bc34350f47633ea33a6e6d579aae7b9e711d78fca470cb71d8d93ae12f319f91d224b7bad65b9cfa1b';
+// EIP-712 domain fixed so the digest is independent of deployment address.
+const GOLDEN_DOMAIN = { chainId: 8453, verifyingContract: '0x1111111111111111111111111111111111111111' };
+const GOLDEN_STRUCT_HASH = '0xe0279a0d501752f5475e153a47bf0e82d2eb02e05fedf37df592058d331d939b';
+const GOLDEN_DOMAIN_SEPARATOR = '0x396ed31a9600946316afd59c5db7f6629fef8d7f1392d7949f3be284442b711c';
+const GOLDEN_DIGEST = '0xb76247816e47e7d0900ed7f1cfe7d0ec23c39d97c90e91e650f36119c30dc2bd';
+const GOLDEN_SIG = '0x3d91ed4f08fc05964dde6f4b464992f69dd75a8e344286d123801bcabe76054d6d5755bdf677c449a304b40de0c1d394bb9ae558f808d05b5aab0b093b24c6ae1c';
 
 function goldenCanonical() {
   return {
@@ -52,8 +58,31 @@ function goldenCanonical() {
 
 // ─── Digest (cross-language with Solidity _hashIntent) ───────────────────
 
-test('hashIntentDigest matches the Solidity golden digest', () => {
-  assert.equal(hashIntentDigest(goldenCanonical()), GOLDEN_DIGEST);
+test('hashIntentStruct / domainSeparator / digest match the Solidity golden values', () => {
+  assert.equal(hashIntentStruct(goldenCanonical()), GOLDEN_STRUCT_HASH);
+  assert.equal(domainSeparator(GOLDEN_DOMAIN), GOLDEN_DOMAIN_SEPARATOR);
+  assert.equal(hashIntentDigest(goldenCanonical(), GOLDEN_DOMAIN), GOLDEN_DIGEST);
+});
+
+test('hashIntentDigest requires an EIP-712 domain (no v1 fallback)', () => {
+  assert.throws(() => hashIntentDigest(goldenCanonical()), /EIP-712 domain/);
+  assert.throws(() => hashIntentDigest(goldenCanonical(), { verifyingContract: GOLDEN_DOMAIN.verifyingContract }), /chainId/);
+  assert.throws(() => hashIntentDigest(goldenCanonical(), { chainId: 8453 }), /verifyingContract/);
+});
+
+test('hashIntentDigest binds the digest to chain and verifying account', () => {
+  const c = goldenCanonical();
+  const base = hashIntentDigest(c, GOLDEN_DOMAIN);
+  assert.notEqual(
+    hashIntentDigest(c, { ...GOLDEN_DOMAIN, chainId: 84532 }),
+    base,
+    'cross-chain replay must be impossible'
+  );
+  assert.notEqual(
+    hashIntentDigest(c, { ...GOLDEN_DOMAIN, verifyingContract: '0x2222222222222222222222222222222222222222' }),
+    base,
+    'cross-account replay must be impossible'
+  );
 });
 
 test('hashIntentDigest is independent of object key order (fixed schema)', () => {
@@ -73,17 +102,17 @@ test('hashIntentDigest is independent of object key order (fixed schema)', () =>
     chain: a.chain,
     type: a.type,
   };
-  assert.equal(hashIntentDigest(b), hashIntentDigest(a));
+  assert.equal(hashIntentDigest(b, GOLDEN_DOMAIN), hashIntentDigest(a, GOLDEN_DOMAIN));
 });
 
 test('hashIntentDigest is fail-closed on missing amount / nonce / sessionId', () => {
   const c = goldenCanonical();
-  assert.throws(() => hashIntentDigest({ ...c, amount: undefined }), /amount/);
-  assert.throws(() => hashIntentDigest({ ...c, nonce: undefined }), /nonce/);
-  assert.throws(() => hashIntentDigest({ ...c, sessionId: undefined }), /sessionId/);
-  assert.throws(() => hashIntentDigest({ ...c, sessionId: 'not-32-bytes' }), /sessionId/);
-  assert.throws(() => hashIntentDigest(null), /canonical intent/);
-  assert.throws(() => hashIntentDigest([]), /canonical intent/);
+  assert.throws(() => hashIntentDigest({ ...c, amount: undefined }, GOLDEN_DOMAIN), /amount/);
+  assert.throws(() => hashIntentDigest({ ...c, nonce: undefined }, GOLDEN_DOMAIN), /nonce/);
+  assert.throws(() => hashIntentDigest({ ...c, sessionId: undefined }, GOLDEN_DOMAIN), /sessionId/);
+  assert.throws(() => hashIntentDigest({ ...c, sessionId: 'not-32-bytes' }, GOLDEN_DOMAIN), /sessionId/);
+  assert.throws(() => hashIntentDigest(null, GOLDEN_DOMAIN), /canonical intent/);
+  assert.throws(() => hashIntentDigest([], GOLDEN_DOMAIN), /canonical intent/);
 });
 
 test('hashIntentDigest is fail-closed on missing/empty string fields (no collapsed preimages)', () => {
@@ -91,15 +120,15 @@ test('hashIntentDigest is fail-closed on missing/empty string fields (no collaps
   // undefined / null / '' must all be rejected, not silently coerced to the
   // hash of '' — otherwise two different intents collapse to one digest.
   for (const f of ['action', 'chain', 'asset', 'recipient', 'contract', 'method', 'agentId']) {
-    assert.throws(() => hashIntentDigest({ ...c, [f]: undefined }), new RegExp(f));
-    assert.throws(() => hashIntentDigest({ ...c, [f]: null }), new RegExp(f));
-    assert.throws(() => hashIntentDigest({ ...c, [f]: ' ' }), new RegExp(f));
+    assert.throws(() => hashIntentDigest({ ...c, [f]: undefined }, GOLDEN_DOMAIN), new RegExp(f));
+    assert.throws(() => hashIntentDigest({ ...c, [f]: null }, GOLDEN_DOMAIN), new RegExp(f));
+    assert.throws(() => hashIntentDigest({ ...c, [f]: ' ' }, GOLDEN_DOMAIN), new RegExp(f));
   }
   // timestamps are part of the signed digest and must be present
-  assert.throws(() => hashIntentDigest({ ...c, sessionIssuedAt: undefined }), /sessionIssuedAt/);
-  assert.throws(() => hashIntentDigest({ ...c, sessionExpiresAt: undefined }), /sessionExpiresAt/);
+  assert.throws(() => hashIntentDigest({ ...c, sessionIssuedAt: undefined }, GOLDEN_DOMAIN), /sessionIssuedAt/);
+  assert.throws(() => hashIntentDigest({ ...c, sessionExpiresAt: undefined }, GOLDEN_DOMAIN), /sessionExpiresAt/);
   // a fully-populated payload still hashes (no false positive)
-  assert.equal(typeof hashIntentDigest(c), 'string');
+  assert.equal(typeof hashIntentDigest(c, GOLDEN_DOMAIN), 'string');
 });
 
 // ─── Signature (cross-language with SmartAccount._recover) ───────────────
@@ -182,7 +211,7 @@ test('canonicalizeAssetIntent output feeds the canonical digest + signature path
   assert.equal(canonical.nonce, '1');
 
   // digest computes without throwing and sign/verify round-trips
-  const digest = hashIntentDigest(canonical);
+  const digest = hashIntentDigest(canonical, GOLDEN_DOMAIN);
   const sig = signIntentDigest(digest, FIXED_PRIVKEY);
   assert.equal(verifyIntentDigest(GOLDEN_ADDR, digest, sig), true);
 
@@ -208,7 +237,7 @@ test('signSmartAccountIntent returns a Solidity-compatible payload + digest + si
     method: 'transfer',
     nonce: '1',
   };
-  const signed = signSmartAccountIntent({ session, intent, privateKeyHex: FIXED_PRIVKEY });
+  const signed = signSmartAccountIntent({ session, intent, privateKeyHex: FIXED_PRIVKEY, domain: GOLDEN_DOMAIN });
   assert.equal(signed.payload.type, 'agent_asset_intent');
   assert.equal(signed.payload.sessionId, goldenCanonical().sessionId);
   assert.equal(signed.payload.action, goldenCanonical().action);
@@ -243,14 +272,15 @@ test('verifySmartAccountIntent round-trips the official EVM signing path', () =>
     method: 'transfer',
     nonce: '9',
   };
-  const signed = signSmartAccountIntent({ session, intent, privateKeyHex: FIXED_PRIVKEY });
-  const ok = verifySmartAccountIntent({ address: GOLDEN_ADDR, signature: signed.signature, payload: signed.payload });
+  const signed = signSmartAccountIntent({ session, intent, privateKeyHex: FIXED_PRIVKEY, domain: GOLDEN_DOMAIN });
+  const ok = verifySmartAccountIntent({ address: GOLDEN_ADDR, signature: signed.signature, payload: signed.payload, domain: GOLDEN_DOMAIN });
   assert.equal(ok.valid, true);
   assert.equal(ok.digest, signed.digest);
   const bad = verifySmartAccountIntent({
     address: '0x0000000000000000000000000000000000000001',
     signature: signed.signature,
     payload: signed.payload,
+    domain: GOLDEN_DOMAIN,
   });
   assert.equal(bad.valid, false);
 });

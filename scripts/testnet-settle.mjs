@@ -137,6 +137,7 @@ async function main() {
   ok(`deployed at ${dep.address}`);
   console.log(`        ↳ 区块浏览器核对: owner=${owner.address} emergency=${emergency.address}`);
   const conn = dep.connection;
+  const domain = await conn.domain(); // EIP-712 { chainId, verifyingContract }
 
   // ── register session ──────────────────────────────────────────────────
   console.log('\n── 2. registerSession（owner，链上限额）───────');
@@ -174,9 +175,10 @@ async function main() {
     session,
     intent: makeIntent(1, '25'),
     privateKeyHex: AGENT_PK,
+    domain,
   });
   if (!/^0x[0-9a-f]{64}$/.test(signed.digest)) fail('digest 格式异常');
-  const verified = verifySmartAccountIntent({ address: agentAddr, signature: signed.signature, payload: signed.payload });
+  const verified = verifySmartAccountIntent({ address: agentAddr, signature: signed.signature, payload: signed.payload, domain });
   if (!verified.valid) fail('离线签名验证失败', 'agent 地址与签名不一致');
   ok('intent signed & locally verified (amount=25 ≤ maxPerTx)');
 
@@ -199,14 +201,14 @@ async function main() {
 
   // ── 防御性拒绝路径（simulate = eth_call，无副作用、无 gas）────────────
   console.log('\n── 5. 链上防御性拒绝路径（INV-005/007）────────');
-  const evil = signSmartAccountIntent({ session, intent: makeIntent(2, '1', 'increaseLimit', 'increaseLimit'), privateKeyHex: AGENT_PK });
+  const evil = signSmartAccountIntent({ session, intent: makeIntent(2, '1', 'increaseLimit', 'increaseLimit'), privateKeyHex: AGENT_PK, domain });
   const denied = await conn.simulateExecuteFromAgent({ payload: evil.payload, signature: evil.signature });
   if (denied.ok || denied.errorName !== 'SelfEscalationRejected') {
     fail(`INV-005 自升级未被链上拒绝 (errorName=${denied.errorName})`);
   }
   ok('INV-005: agent 自升级限额 → SelfEscalationRejected');
 
-  const over = signSmartAccountIntent({ session, intent: makeIntent(3, String(MAX_PER_TX + 1n)), privateKeyHex: AGENT_PK });
+  const over = signSmartAccountIntent({ session, intent: makeIntent(3, String(MAX_PER_TX + 1n)), privateKeyHex: AGENT_PK, domain });
   const overRes = await conn.simulateExecuteFromAgent({ payload: over.payload, signature: over.signature });
   if (overRes.ok) fail('INV-007 超限交易未被拒绝');
   ok(`INV-007: 单笔超 maxPerTx(${MAX_PER_TX}) → 链上拒绝 (${overRes.errorName ?? 'revert'})`);

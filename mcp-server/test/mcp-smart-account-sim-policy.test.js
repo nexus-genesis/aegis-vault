@@ -82,6 +82,7 @@ async function callTool(name, args) {
   return JSON.parse(res.content[0].text);
 }
 
+let LAST_DOMAIN = null;
 async function setupAccount() {
   const { addressForPrivateKey } = await import('aegis-chain-eth');
   const out = await callTool('smart_account_setup', {
@@ -97,6 +98,7 @@ async function setupAccount() {
     ...WHITELIST,
   });
   assert.equal(out.success, true, JSON.stringify(out));
+  LAST_DOMAIN = out.domain;
   return out;
 }
 
@@ -107,7 +109,7 @@ async function signSmartAccountIntentLocal(intent) {
     const { signSmartAccountIntent } = await import('aegis-chain-eth');
     _signer = signSmartAccountIntent;
   }
-  return _signer({ session: SESSION_BINDING, intent, privateKeyHex: AGENT_PK });
+  return _signer({ session: SESSION_BINDING, intent, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
 }
 
 // ─── 单元：simulation-policy 分类 ────────────────────────────────────────

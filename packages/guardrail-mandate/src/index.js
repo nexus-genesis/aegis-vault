@@ -270,7 +270,12 @@ export function verifyAuthorization(args = {}) {
 
   let digest;
   try {
-    digest = hashIntentDigest(intent);
+    // v2: the intent signature is EIP-712 typed data bound to the mandate's
+    // chain + Smart Account, exactly like SmartAccount.hashIntent on-chain.
+    digest = hashIntentDigest(intent, {
+      chainId: mandate.chainId,
+      verifyingContract: mandate.account,
+    });
   } catch (err) {
     return authRejected('AUTH_SCOPE_MISMATCH', `intent is not signable: ${err.message}`);
   }

@@ -71,13 +71,15 @@ export function intentToStruct(payload) {
 }
 
 /**
- * Compute the canonical digest for a payload without signing — convenience
- * mirror of SmartAccount.hashIntent (the on-chain view) for cross-checking.
+ * Compute the canonical EIP-712 digest for a payload without signing —
+ * convenience mirror of SmartAccount.hashIntent (the on-chain view) for
+ * cross-checking. The domain must match the target account/chain.
  * @param {object} payload - canonical intent payload
+ * @param {{chainId: number|string|bigint, verifyingContract: string}} domain
  * @returns {string} '0x' + 64 hex
  */
-export function payloadDigest(payload) {
-  return hashIntentDigest(payload);
+export function payloadDigest(payload, domain) {
+  return hashIntentDigest(payload, domain);
 }
 
 // ─── Revert / error decoding ─────────────────────────────────────────────
@@ -221,6 +223,17 @@ export class ChainConnection {
     return this.contract.hashIntent(intentToStruct(payload));
   }
 
+  /**
+   * EIP-712 domain of THIS connection: the chain id and the account address.
+   * Pass this to `signSmartAccountIntent({ ..., domain })` so the agent signs
+   * a digest the contract will accept (no cross-chain/cross-account replay).
+   * @returns {Promise<{chainId: number, verifyingContract: string}>}
+   */
+  async domain() {
+    const net = await this.contract.runner.provider.getNetwork();
+    return { chainId: Number(net.chainId), verifyingContract: await this.contract.getAddress() };
+  }
+
   // ── Privileged: session lifecycle (owner signer) ───────────────────────
 
   /**
@@ -231,8 +244,10 @@ export class ChainConnection {
    * @param {string} opts.agentEvmAddress
    * @param {number|bigint|string} opts.issuedAt - ms epoch
    * @param {number|bigint|string} opts.expiresAt - ms epoch
-   * @param {string|number|bigint} [opts.maxPerTx=0]
-   * @param {string|number|bigint} [opts.maxDaily=0]
+   * @param {string|number|bigint} opts.maxPerTx - session per-tx ceiling
+   *   (required; 0 = hard stop)
+   * @param {string|number|bigint} opts.maxDaily - session daily ceiling
+   *   (required; 0 = hard stop, never "unlimited")
    * @param {object} [opts.whitelist] - { allowedChains?, allowedAssets?,
    *   allowedContracts?, allowedMethods?, allowedRecipients? }
    * @param {ethers.Signer} [opts.signer] - defaults to the connection signer
@@ -240,11 +255,35 @@ export class ChainConnection {
    */
   async registerSession({
     sessionId, agentId, agentEvmAddress, issuedAt, expiresAt,
-    maxPerTx = 0, maxDaily = 0, whitelist = {}, signer,
+    maxPerTx, maxDaily, whitelist = {}, signer,
   } = {}) {
     const hex = String(sessionId ?? '').replace(/^0x/i, '');
     if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
       return { ok: false, reason: `sessionId must be 32-byte hex, got: ${sessionId}` };
+    }
+    // v2 zero semantics: 0 is a hard stop, not "unlimited". A forgotten limit
+    // must fail loudly here instead of registering a silently dead session.
+    if (maxPerTx === undefined || maxPerTx === null || String(maxPerTx).trim() === '') {
+      return { ok: false, reason: 'maxPerTx is required (fail-closed, INV-007)' };
+    }
+    if (maxDaily === undefined || maxDaily === null || String(maxDaily).trim() === '') {
+      return { ok: false, reason: 'maxDaily is required (fail-closed, INV-007)' };
+    }
+    let perTxBig;
+    let dailyBig;
+    try {
+      perTxBig = BigInt(maxPerTx);
+      dailyBig = BigInt(maxDaily);
+      if (perTxBig < 0n || dailyBig < 0n) throw new Error('negative');
+    } catch {
+      return { ok: false, reason: `invalid ceilings: ${maxPerTx}/${maxDaily}` };
+    }
+    if (perTxBig === 0n && dailyBig === 0n) {
+      return { ok: false, reason: 'maxPerTx and maxDaily cannot both be 0 (0 means stop, not unlimited)' };
+    }
+    const MAX_UINT = (1n << 256n) - 1n;
+    if (perTxBig === MAX_UINT || dailyBig === MAX_UINT) {
+      return { ok: false, reason: 'type(uint256).max is not a valid ceiling (INV-007)' };
     }
     const w = whitelist || {};
     const arr = (k) => (w[k] === undefined || w[k] === null ? [] : Array.isArray(w[k]) ? w[k] : [w[k]]);

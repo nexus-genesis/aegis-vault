@@ -80,6 +80,14 @@ import {
 /** Default rolling window for cumulative spend accounting (24h). */
 export const DEFAULT_DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+// ── v2 whole-bucket window (mirrors Solidity) ─────────────────────────────
+/** Bucket width: a bucket overlapping the last 24h is counted in full. */
+export const BUCKET_MS = 60 * 60 * 1000;
+/** 24h of history + the current bucket. */
+export const BUCKET_COUNT = 25;
+const WINDOW_BUCKETS = 24;
+const MAX_UINT256 = (1n << 256n) - 1n;
+
 /**
  * Actions that would escalate an account's own authority. Rejected on-chain
  * EVEN IF the signature is valid and the session whitelist would allow them
@@ -154,29 +162,37 @@ export function normalizeAction(action) {
  * @param {string} opts.owner - owner identity (e.g. checksummed address)
  * @param {string} opts.emergencyKey - emergency key identity
  * @param {object} [opts.policy] - account-wide hard limits
- *   { type: 'limit', maxPerTx, maxDaily }
+ *   { type: 'limit', maxPerTx, maxDaily } (maxDaily > 0; 0 is a stop, never
+ *   "unlimited")
  * @param {number} [opts.dayWindowMs] - cumulative window (default 24h)
+ * @param {object} [opts.domain] - EIP-712 domain { chainId, verifyingContract }
+ *   used to verify agent digest signatures (required for the EVM path)
  */
-export function createSmartAccount({ owner, emergencyKey, policy, dayWindowMs = DEFAULT_DAY_WINDOW_MS } = {}) {
+export function createSmartAccount({ owner, emergencyKey, policy, dayWindowMs = DEFAULT_DAY_WINDOW_MS, domain } = {}) {
   if (!owner || typeof owner !== 'string') throw new Error('createSmartAccount requires owner');
   if (!emergencyKey || typeof emergencyKey !== 'string') throw new Error('createSmartAccount requires emergencyKey');
-  const acctPolicy = validateHardPolicy(policy || { type: 'limit', maxPerTx: '0', maxDaily: '0' });
+  const acctPolicy = validateHardPolicy(policy);
   if (!acctPolicy.valid) throw new Error(`Invalid account policy: ${acctPolicy.reason}`);
-
+  if (BigInt(acctPolicy.policy.maxDaily) === 0n) {
+    throw new Error('Invalid account policy: maxDaily must be > 0 — no unbounded account (INV-007)');
+  }
   return new SmartAccount({
     owner,
     emergencyKey,
     policy: acctPolicy.policy,
     dayWindowMs,
+    domain,
   });
 }
 
 /** Parse + validate a hard-limit policy; fail-closed on missing ceilings. */
 function validateHardPolicy(policy) {
   const p = policy || {};
-  const type = p.type === 'unlimited' ? 'unlimited' : 'limit';
-  if (type === 'unlimited') {
-    return { valid: true, policy: { type: 'unlimited' } };
+  if (p.type === 'unlimited') {
+    return {
+      valid: false,
+      reason: 'unlimited accounts/sessions are not supported (v2: 0 means hard stop, not unlimited)',
+    };
   }
   const maxPerTx = p.maxPerTx;
   const maxDaily = p.maxDaily;
@@ -195,6 +211,15 @@ function validateHardPolicy(policy) {
   } catch {
     return { valid: false, reason: `invalid ceilings: ${maxPerTx}/${maxDaily}` };
   }
+  // v2 zero semantics: 0 is a hard stop, not "unlimited". Reject (0, 0) as a
+  // likely integration bug; use pause/freeze to close an account.
+  if (perTxBig === 0n && dailyBig === 0n) {
+    return { valid: false, reason: 'at least one ceiling must be > 0 (0 means stop, not unlimited)' };
+  }
+  // type(uint256).max is not an "infinite" sentinel and overflows counters.
+  if (perTxBig === MAX_UINT256 || dailyBig === MAX_UINT256) {
+    return { valid: false, reason: 'type(uint256).max is not a valid ceiling (INV-007)' };
+  }
   return {
     valid: true,
     policy: { type: 'limit', maxPerTx: String(perTxBig), maxDaily: String(dailyBig) },
@@ -202,25 +227,55 @@ function validateHardPolicy(policy) {
 }
 
 export class SmartAccount {
-  constructor({ owner, emergencyKey, policy, dayWindowMs }) {
+  constructor({ owner, emergencyKey, policy, dayWindowMs, domain }) {
     this.owner = owner;
     this.emergencyKey = emergencyKey;
     this.policy = policy;
     this.dayWindowMs = dayWindowMs;
+    /** EIP-712 domain { chainId, verifyingContract } for digest signatures. */
+    this.domain = domain ?? null;
     this.accountId = keccakAddress(`${owner}/${emergencyKey}`);
     this.frozen = false;
     this.paused = false;
     /** @type {Map<string, object>} sessionId -> session record */
     this.sessions = new Map();
-    // Rolling cumulative spend accounting (account-level).
-    this.spendWindowStart = null; // ms epoch
-    this.spentInWindow = 0n;
+    // Rolling cumulative spend accounting (account-level), whole 1h buckets.
+    // Map<epoch, bigint>; a bucket overlapping the last 24h counts in full.
+    this.accountBuckets = new Map();
     this.executions = 0;
+  }
+
+  // ─── Window helpers (whole-bucket, mirrors Solidity) ────────────────────
+
+  _windowSpent(buckets, now) {
+    const e = Math.floor(now / BUCKET_MS);
+    let sum = 0n;
+    for (let k = Math.max(0, e - WINDOW_BUCKETS); k <= e; k++) sum += buckets.get(k) ?? 0n;
+    return sum;
+  }
+
+  _addSpend(buckets, now, amount) {
+    const e = Math.floor(now / BUCKET_MS);
+    for (const k of buckets.keys()) if (k < e - WINDOW_BUCKETS) buckets.delete(k);
+    buckets.set(e, (buckets.get(e) ?? 0n) + amount);
+  }
+
+  _windowEndsAt(now) {
+    return (Math.floor(now / BUCKET_MS) + 1) * BUCKET_MS;
+  }
+
+  _accountSpent(now) {
+    return this._windowSpent(this.accountBuckets, now);
+  }
+
+  _sessionSpent(session, now) {
+    return this._windowSpent(session.spendBuckets, now);
   }
 
   // ─── State queries ──────────────────────────────────────────────────────
 
   getState() {
+    const now = Date.now();
     return {
       accountId: this.accountId,
       owner: this.owner,
@@ -229,10 +284,11 @@ export class SmartAccount {
       paused: this.paused,
       frozen: this.frozen,
       activeSessions: [...this.sessions.values()]
-        .filter((s) => s.status === 'active' && s.expiresAt > Date.now())
+        .filter((s) => s.status === 'active' && s.expiresAt > now)
         .map((s) => s.sessionId),
-      spentInWindow: String(this.spentInWindow),
-      spendWindowStart: this.spendWindowStart,
+      spentInWindow: String(this._accountSpent(now)),
+      spendWindowStart: null, // v2: no fixed-window anchor (whole-bucket counting)
+      windowEndsAt: this._windowEndsAt(now),
       executions: this.executions,
     };
   }
@@ -240,8 +296,10 @@ export class SmartAccount {
   getSession(sessionId) {
     const s = this.sessions.get(sessionId);
     if (!s) return null;
+    const { spendBuckets, ...rest } = s;
     return {
-      ...s,
+      ...rest,
+      spent: String(this._windowSpent(spendBuckets, Date.now())),
       agentPublicKey: s.agentPublicKey,
       agentEvmAddress: s.agentEvmAddress,
     };
@@ -253,55 +311,46 @@ export class SmartAccount {
    */
   estimateMaxLoss({ sessionId } = {}) {
     const now = Date.now();
-    const acctDaily = this.policy.type === 'unlimited' ? null : BigInt(this.policy.maxDaily);
-    const acctRemaining = acctDaily === null ? null : acctDaily - this.spentInWindow;
-    const untilWindow = this.spendWindowStart === null
-      ? this.dayWindowMs
-      : Math.max(0, this.dayWindowMs - (now - this.spendWindowStart));
+    const acctRemaining = BigInt(this.policy.maxDaily) - this._accountSpent(now);
+    const untilWindow = Math.max(0, this._windowEndsAt(now) - now);
 
     let perSession = [];
     for (const s of this.sessions.values()) {
       if (s.status !== 'active' || s.expiresAt <= now) continue;
       const sessionRemainingMs = Math.max(0, s.expiresAt - now);
-      const sDaily = s.maxDaily === null ? null : BigInt(s.maxDaily) - s.spent;
+      const sDaily = s.maxDaily === null ? null : BigInt(s.maxDaily) - this._sessionSpent(s, now);
       const perTx = s.maxPerTx === null ? null : BigInt(s.maxPerTx);
-      // When no money ceiling is configured, exposure is bounded only by the
-      // session time window.
-      const boundedByTime = acctRemaining === null && sDaily === null;
       // Cumulative window exposure is bounded by the DAILY ceilings (an agent
       // may execute many per-tx-sized transfers until the daily ceiling binds);
       // perTx only bounds a single transfer, so it is reported separately and
       // NOT mixed into the window ceiling.
-      let bound = [];
-      if (acctRemaining !== null) bound.push(acctRemaining);
+      const bound = [acctRemaining];
       if (sDaily !== null) bound.push(sDaily);
-      const ceiling = bound.length ? bound.reduce((a, b) => (a < b ? a : b)) : null;
+      const ceiling = bound.reduce((a, b) => (a < b ? a : b));
       perSession.push({
         sessionId: s.sessionId,
         agentId: s.agentId,
         expiresAt: s.expiresAt,
         remainingSessionMs: sessionRemainingMs,
         remainingDaily: sDaily === null ? null : String(sDaily),
-        remainingAccountDaily: acctRemaining === null ? null : String(acctRemaining),
+        remainingAccountDaily: String(acctRemaining),
         perTx: perTx === null ? null : String(perTx),
-        maxLossCeiling: ceiling === null ? null : String(ceiling),
-        boundedByTime: boundedByTime || null,
+        maxLossCeiling: String(ceiling),
+        boundedByTime: null,
       });
     }
 
     return {
       accountId: this.accountId,
       now,
-      windowEndsAt: this.spendWindowStart === null ? null : this.spendWindowStart + this.dayWindowMs,
+      windowEndsAt: this._windowEndsAt(now),
       windowRemainingMs: untilWindow,
-      spentInWindow: String(this.spentInWindow),
-      accountDailyRemaining: acctRemaining === null ? null : String(acctRemaining),
+      spentInWindow: String(this._accountSpent(now)),
+      accountDailyRemaining: String(acctRemaining),
       sessions: perSession,
       // Human-readable worst-case statement.
       maxLossStatement: perSession.length
-        ? perSession.map((s) =>
-            `session ${s.sessionId}: max ${s.maxLossCeiling ?? `unbounded until ${new Date(s.expiresAt).toISOString()}`}`
-          ).join('; ')
+        ? perSession.map((s) => `session ${s.sessionId}: max ${s.maxLossCeiling}`).join('; ')
         : 'no active sessions',
     };
   }
@@ -360,11 +409,11 @@ export class SmartAccount {
       issuedAt: issued,
       expiresAt: expires,
       whitelist: normalizeWhitelist(whitelist),
-      maxPerTx: sessPolicy.type === 'unlimited' ? null : sessPolicy.maxPerTx,
-      maxDaily: sessPolicy.type === 'unlimited' ? null : sessPolicy.maxDaily,
+      maxPerTx: sessPolicy.maxPerTx,
+      maxDaily: sessPolicy.maxDaily,
       status: 'active',
       lastNonce: 0n,
-      spent: 0n,
+      spendBuckets: new Map(),
     });
     return { ok: true, sessionId };
   }
@@ -606,7 +655,7 @@ export class SmartAccount {
       }
       let digest;
       try {
-        digest = hashIntentDigest(payload);
+        digest = hashIntentDigest(payload, this.domain);
       } catch (err) {
         return { ok: false, reason: `amount/signature binding failed: ${err.message} (INV-002)` };
       }
@@ -637,26 +686,25 @@ export class SmartAccount {
       };
     }
 
-    // 8. Account-level cumulative ceiling (INV-007).
-    if (this.policy.type !== 'unlimited') {
-      const acctDaily = BigInt(this.policy.maxDaily);
-      this.rollWindow(now);
-      if (this.spentInWindow + amountBig > acctDaily) {
-        return {
-          ok: false,
-          reason: `account daily ceiling exceeded: ${this.spentInWindow} + ${amount} > ${this.policy.maxDaily} (INV-007)`,
-        };
-      }
+    // 8. Account-level cumulative ceiling (INV-007) — whole 1h buckets that
+    //    overlap the last 24h count in full, so this is a hard "any 24h"
+    //    bound (24/25 capacity). maxDaily == 0 is a hard stop.
+    const acctDaily = BigInt(this.policy.maxDaily);
+    const acctSpent = this._accountSpent(now);
+    if (acctSpent + amountBig > acctDaily) {
+      return {
+        ok: false,
+        reason: `account daily ceiling exceeded: ${acctSpent} + ${amount} > ${this.policy.maxDaily} (INV-007)`,
+      };
     }
 
     // 9. Session-level cumulative ceiling (INV-007).
-    if (s.maxDaily !== null) {
-      if (s.spent + amountBig > BigInt(s.maxDaily)) {
-        return {
-          ok: false,
-          reason: `session daily ceiling exceeded: ${String(s.spent)} + ${amount} > ${s.maxDaily} (INV-007)`,
-        };
-      }
+    const sessSpent = this._sessionSpent(s, now);
+    if (sessSpent + amountBig > BigInt(s.maxDaily)) {
+      return {
+        ok: false,
+        reason: `session daily ceiling exceeded: ${sessSpent} + ${amount} > ${s.maxDaily} (INV-007)`,
+      };
     }
 
     // 10. Commit: consume nonce, accrue spend, emit execution.
@@ -672,43 +720,33 @@ export class SmartAccount {
       };
     }
     s.lastNonce = nonceBig;
-    s.spent += amountBig;
-    if (this.policy.type !== 'unlimited') this.spentInWindow += amountBig;
-    if (this.spendWindowStart === null) this.spendWindowStart = now;
+    this._addSpend(s.spendBuckets, now, amountBig);
+    this._addSpend(this.accountBuckets, now, amountBig);
     this.executions += 1;
     const txId = '0x' + Buffer.from(
       keccak_256(Buffer.from(`${sessionId}/${String(nonceBig)}/${JSON.stringify(payload)}`, 'utf8'))
     ).toString('hex');
 
-    const acctRemaining = this.policy.type === 'unlimited'
-      ? null
-      : String(BigInt(this.policy.maxDaily) - this.spentInWindow);
-    const sessRemaining = s.maxDaily === null ? null : String(BigInt(s.maxDaily) - s.spent);
+    const acctSpentNow = this._accountSpent(now);
+    const sessSpentNow = this._sessionSpent(s, now);
+    const acctRemaining = String(acctDaily - acctSpentNow);
+    const sessRemaining = String(BigInt(s.maxDaily) - sessSpentNow);
     return {
       ok: true,
       txId,
       amount,
       sessionId,
       nonce: String(nonceBig),
-      spentSession: String(s.spent),
-      spentAccountWindow: String(this.spentInWindow),
+      spentSession: String(sessSpentNow),
+      spentAccountWindow: String(acctSpentNow),
       remainingSessionDaily: sessRemaining,
       remainingAccountDaily: acctRemaining,
       sessionExpiresAt: s.expiresAt,
-      windowEndsAt: this.spendWindowStart === null ? null : this.spendWindowStart + this.dayWindowMs,
+      windowEndsAt: this._windowEndsAt(now),
     };
   }
 
   // ─── Internal ───────────────────────────────────────────────────────────
-
-  /** Roll the cumulative-spend window forward if it has elapsed. */
-  rollWindow(now) {
-    if (this.spendWindowStart === null) return;
-    if (now - this.spendWindowStart >= this.dayWindowMs) {
-      this.spendWindowStart = now;
-      this.spentInWindow = 0n;
-    }
-  }
 }
 
 function normalizeWhitelist(whitelist) {
@@ -738,4 +776,6 @@ export default {
   SELF_ESCALATION_ACTIONS,
   ALLOWANCE_SURFACE_ACTIONS,
   DEFAULT_DAY_WINDOW_MS,
+  BUCKET_MS,
+  BUCKET_COUNT,
 };

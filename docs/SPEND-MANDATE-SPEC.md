@@ -157,8 +157,11 @@ mandateDigest = keccak256( DOMAIN ‖ bodyHash )      // 64 bytes concatenated
 - Low-`s` (`s ≤ secp256k1n/2`) is required. High-`s` signatures are rejected.
 
 The domain string is frozen for v1 even though the project was renamed; changing
-it would invalidate every mandate in the wild. v2 will move to EIP-712 with a
-`{chainId, verifyingContract}` domain and a new string.
+it would invalidate every mandate in the wild. The **intent** digest (§7, §14.3)
+has moved to EIP-712 typed data with a
+`{name: "AegisVault", version: "2", chainId, verifyingContract}` domain; the
+mandate JSON signature in this section is unchanged and remains v1 until the
+mandate package itself is versioned.
 
 This mirrors the existing intent pipeline (`hashIntentDigest` → `signIntentDigest`)
 so integrators reuse one signer.
@@ -193,22 +196,39 @@ struct IntentFields {
 > `contract` when building the payload, and reserve `contractAddr` for ABI/struct
 > literals.
 
-Digest (identical in JS and Solidity):
+Digest (EIP-712 typed data — identical in JS and Solidity):
 
 ```
-keccak256(abi.encodePacked(
-  keccak256(action), keccak256(chain), keccak256(asset), amount,
-  keccak256(recipient), keccak256(contractAddr), keccak256(method), nonce,
-  keccak256(agentId), sessionIssuedAt, sessionExpiresAt, sessionId
-))
+domain     = { name: "AegisVault", version: "2",
+               chainId, verifyingContract: <Smart Account address> }
+structHash = keccak256(abi.encode(
+               INTENT_TYPEHASH,
+               keccak256(action), keccak256(chain), keccak256(asset), amount,
+               keccak256(recipient), keccak256(contractAddr), keccak256(method),
+               nonce, keccak256(agentId), sessionIssuedAt, sessionExpiresAt,
+               sessionId))
+digest     = keccak256("\x19\x01" || domainSeparator || structHash)
 ```
+
+with
+`INTENT_TYPEHASH = keccak256("Intent(string action,string chain,string asset,uint256 amount,string recipient,string contractAddr,string method,uint256 nonce,string agentId,uint256 sessionIssuedAt,uint256 sessionExpiresAt,bytes32 sessionId)")`
+and
+`domainSeparator = keccak256(abi.encode(keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"), keccak256("AegisVault"), keccak256("2"), chainId, verifyingContract))`.
+
+The domain binds every signature to one chain and one Smart Account, so an
+intent signed for account A on chain X is not replayable against account B or
+on chain Y (H-2). There is no un-domain-separated (v1) fallback.
 
 Signed by the **agent key**. 65-byte encoding as in §6.
 
-> Known wart: the mandate names the token by address (`asset`), while the intent
-> names it by symbol (`asset`) plus address (`contract`). For settlement
-> sessions the rule is: `intent.contract == mandate.asset`. v2 should unify
-> these.
+> The mandate names the token by address (`asset`), while the intent names it by
+> symbol (`asset`) plus address (`contract`). For settlement sessions the rule
+> is `intent.contract == mandate.asset`. Since v2 the contract enforces this
+> binding for settlement sessions: the signed `contractAddr` must parse to the
+> session's bound settlement token (`TokenMismatch`), so an owner-key compromise
+> can no longer silently redirect funds by changing the token. The `asset`
+> symbol label is still not bound on-chain; validators compare it against the
+> mandate.
 
 ---
 
@@ -245,7 +265,11 @@ Merchant-side, normative order. Any failure MUST reject.
   accepted for this `sessionId` (see §10).
 - **A8.** Rolling 24 h sum of accepted amounts for this `sessionId` plus
   `intent.amount ≤ maxDaily`. Merchants SHOULD prefer the on-chain counter when
-  available.
+  available. The on-chain counter counts whole 1 h buckets that overlap the last
+  24 h, so it is conservative by up to one bucket width (1 h): "any 24 h ≤
+  `maxDaily`" holds on-chain as a hard bound, and a merchant's own rolling sum
+  can only be equal or lower. A compliant steady spender therefore has ~96%
+  (24/25) of the nominal quota available on-chain.
 
 ### 8.3 Settlement
 
@@ -391,9 +415,13 @@ recovered     = 0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A   // == owner
 ```
 
 ```
-intentDigest = 0x8c471cd8cead4961fe8cba30a1785bd830f80e26be5422267df6bc25bd7db284
-signature    = 0xd624fc480c19c2daf6ce3ee2d04978291e8f28f90a1008126769d72065e56eac211e442501677eed3b3b131628d9a24fafd30a16ccffc272156a4ae9e1512f571b
-recovered    = 0x1563915e194D8CfBA1943570603F7606A3115508   // == agent key
+EIP-712 domain = {name:"AegisVault", version:"2", chainId:84532,
+                  verifyingContract:0x00000000000000000000000000000000000000ac}
+structHash    = 0x5ed6876ddeb04ebd4b4e3bf69e2d0d2e39a429cd4c275f7e5434daa466449fb6
+separator     = 0xc91ab8d92e3d2c2d9560cc66a55f506bd96146e755cb6a8e1f594af5a739ef23
+intentDigest  = 0x58d15e5ecf12053c8eaf6f1474ad6b45f68d407cf33822af233adf4cc55e5f35
+signature     = 0xa8d94755e0543ee4dad2e48d0d305d58f1bc9638309cf5d9e925e3b2199c6b847d0e65f6d8fdc3a3860e57d094cdfb0da720c59199c7ea0744a1432cdd5d17cf1c
+recovered     = 0x1563915e194D8CfBA1943570603F7606A3115508   // == agent key
 ```
 
 These four values are asserted by `packages/guardrail-mandate/test/mandate.test.js`.

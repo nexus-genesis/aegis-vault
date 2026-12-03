@@ -82,6 +82,7 @@ async function callTool(name, args) {
 }
 
 /** Create a local on-chain Smart Account with the shared fixtures. */
+let LAST_DOMAIN = null;
 async function setupAccount() {
   const { addressForPrivateKey } = await import('aegis-chain-eth');
   const out = await callTool('smart_account_setup', {
@@ -96,6 +97,7 @@ async function setupAccount() {
     maxDaily: '500',
     ...WHITELIST,
   });
+  LAST_DOMAIN = out.domain; // EIP-712 { chainId, verifyingContract }
   return out;
 }
 
@@ -189,7 +191,7 @@ test('smart_account_preview without signature returns wouldExecute:null + digest
 test('smart_account_preview with a valid signature returns wouldExecute:true (on-chain dry-run)', async () => {
   await setupAccount();
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
   const out = await callTool('smart_account_preview', { ...INTENT, nonce: 1, signature: signed.signature });
   assert.equal(out.success, true, JSON.stringify(out));
   assert.equal(out.wouldExecute, true, JSON.stringify(out));
@@ -259,6 +261,7 @@ test('implicit issuedAt is returned and can be used to reproduce a signable payl
     },
     intent: INTENT,
     privateKeyHex: AGENT_PK,
+    domain: LAST_DOMAIN,
   });
   assert.deepEqual(
     { ...signed.payload, nonce: String(signed.payload.nonce) },
@@ -289,7 +292,7 @@ test('smart_account_preview with a signature rejects an out-of-whitelist intent 
   await setupAccount();
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
   const bad = { ...INTENT, chain: 'solana' };
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: bad, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: bad, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
   const out = await callTool('smart_account_preview', { ...bad, nonce: 1, signature: signed.signature });
   assert.equal(out.success, true);
   assert.equal(out.wouldExecute, false);
@@ -300,7 +303,7 @@ test('smart_account_preview with a signature rejects a self-escalation action (I
   await setupAccount();
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
   const bad = { ...INTENT, action: 'raise_limit', method: 'raise_limit' };
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: bad, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: bad, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
   const out = await callTool('smart_account_preview', { ...bad, nonce: 1, signature: signed.signature });
   assert.equal(out.success, true);
   assert.equal(out.wouldExecute, false);
@@ -310,7 +313,7 @@ test('smart_account_preview with a signature rejects a self-escalation action (I
 test('smart_account_execute rejects a forged signature (INV-002)', async () => {
   await setupAccount();
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
   const garbageSignature = '0x' + '00'.repeat(65); // not the session key
 
   // T4 preview-first: the forged signature is rejected on the SAME on-chain
@@ -338,7 +341,7 @@ test('smart_account_execute rejects a forged signature (INV-002)', async () => {
 test('smart_account_execute rejects a replayed nonce (INV-007)', async () => {
   await setupAccount();
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
 
   // T4 preview-first: arm the exact digest once.
   const armed = await callTool('smart_account_preview', {
@@ -373,7 +376,7 @@ test('smart_account_execute enforces the per-tx ceiling (INV-007)', async () => 
   await setupAccount();
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
   const big = { ...INTENT, amount: '250', nonce: '1' };
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: big, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: big, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
 
   // T4 preview-first: the over-ceiling amount is rejected by the SAME on-chain
   // hard-policy path during preview — gate not armed for this digest.
@@ -456,6 +459,7 @@ test('multiple Smart Accounts can coexist and be selected explicitly', async () 
     },
     intent: INTENT,
     privateKeyHex: AGENT_PK,
+    domain: first.domain,
   });
   // T4 preview-first: arm the FIRST account's gate (explicit accountId — two
   // accounts coexist, arming is per-account).

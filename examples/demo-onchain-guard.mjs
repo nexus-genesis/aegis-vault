@@ -268,7 +268,9 @@ async function main() {
       nonce: nonceVal, agentId: session.agentId,
       sessionIssuedAt: session.issuedAt, sessionExpiresAt: session.expiresAt,
     };
-    const digest = hashIntentDigest(payload);
+    // EIP-712 domain binds the digest to this chain + this Smart Account (v2).
+    const domain = { chainId, verifyingContract: acctAddr };
+    const digest = hashIntentDigest(payload, domain);
     return signIntentDigest(digest, agent.privateKey);
   }
 

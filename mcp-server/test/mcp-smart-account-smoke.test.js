@@ -266,7 +266,13 @@ test('T4.2 external chain smoke: lifecycle + relayer/owner separation + persiste
   assert.match(preview.digest, /^0x[0-9a-f]{64}$/);
 
   // ── execute（signed，经外部链广播）──────────────────────────────────────
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const sign = (overrides = {}) => signSmartAccountIntent({
+    session: SESSION_BINDING,
+    intent: { ...INTENT, ...overrides },
+    privateKeyHex: AGENT_PK,
+    domain: setup.domain,
+  });
+  const signed = sign();
 
   // T4 preview-first: arm the exact digest with a signed preview.
   const armed = await callTool('smart_account_preview', { ...INTENT, nonce: 1, signature: signed.signature });
@@ -286,7 +292,7 @@ test('T4.2 external chain smoke: lifecycle + relayer/owner separation + persiste
   // T4 迁移：超限在 preview 端出 typed revert（同一链上 hard-policy 路径）；
   // execute 端该 digest 无法 arm → 门禁层 SimulationRequired（不触碰 relayer）。
   const big = { ...INTENT, amount: '250', nonce: '2' };
-  const signedBig = signSmartAccountIntent({ session: SESSION_BINDING, intent: big, privateKeyHex: AGENT_PK });
+  const signedBig = sign({ amount: '250', nonce: '2' });
   const bigPrev = await callTool('smart_account_preview', { ...big, nonce: 2, signature: signedBig.signature });
   assert.equal(bigPrev.wouldExecute, false);
   assert.equal(bigPrev.reason, 'AmountExceedsPerTx');
@@ -356,7 +362,7 @@ test('T4.3 restart recovery: persisted account restored on the same external cha
   // 恢复的账户仍可继续执行（非只读）：同一 nonce 1 已消费，换 nonce 3 通过预览语义。
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
   const next = { ...INTENT, nonce: '3' };
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: next, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: next, privateKeyHex: AGENT_PK, domain: est.domain });
 
   // T4 preview-first: arm the restored account's gate for the new digest.
   const armed = await callTool('smart_account_preview', { ...next, nonce: 3, signature: signed.signature });
@@ -382,7 +388,7 @@ test('T2.1 restart keeps the armed simulation window (persisted + restored)', as
 
   // 签名 preview（arm）→ arming 随状态文件落盘。
   const intent = { ...INTENT, nonce: '4' };
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent, privateKeyHex: AGENT_PK, domain: est.domain });
   const prev = await callTool('smart_account_preview', { ...intent, nonce: 4, signature: signed.signature });
   assert.equal(prev.wouldExecute, true, JSON.stringify(prev));
 
@@ -397,7 +403,7 @@ test('T2.1 restart keeps the armed simulation window (persisted + restored)', as
 
   // 反向验证：恢复的窗口只覆盖已模拟的 digest——不同 digest 仍 fail-closed。
   const other = { ...INTENT, nonce: '5' };
-  const signedOther = signSmartAccountIntent({ session: SESSION_BINDING, intent: other, privateKeyHex: AGENT_PK });
+  const signedOther = signSmartAccountIntent({ session: SESSION_BINDING, intent: other, privateKeyHex: AGENT_PK, domain: est.domain });
   const blocked = await callTool('smart_account_execute', { payload: signedOther.payload, signature: signedOther.signature });
   assert.equal(blocked.success, false);
   assert.equal(blocked.error, 'SimulationRequired');

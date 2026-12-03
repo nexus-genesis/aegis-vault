@@ -126,6 +126,8 @@ async function main() {
       expiresAt: nowMs + 60 * 60 * 1000, // 1h
     };
 
+    const domain = await conn.domain(); // EIP-712 { chainId, verifyingContract }
+
     const reg = await conn.registerSession({
       sessionId,
       agentId: session.agentId,
@@ -158,13 +160,14 @@ async function main() {
         nonce: '1', // 签名原像的一部分（INV-007 防重放）
       },
       privateKeyHex: AGENT_PK,
+      domain,
     });
     assert(!!signed.payload, 'canonicalizeAssetIntent → 12 字段 canonical payload');
     assert(/^0x[0-9a-f]{64}$/.test(signed.digest), 'hashIntentDigest → 32 字节 digest');
     assert(/^0x[0-9a-f]{130}$/.test(signed.signature), 'signIntentDigest → 65 字节 (r||s||v) 签名');
 
     // 离线自校验
-    const v = verifySmartAccountIntent({ address: agentAddr, signature: signed.signature, payload: signed.payload });
+    const v = verifySmartAccountIntent({ address: agentAddr, signature: signed.signature, payload: signed.payload, domain });
     assert(v.valid, 'verifySmartAccountIntent 离线自校验通过');
 
     // 链上 hashIntent 交叉校验（JS ↔ Solidity 一致性）
@@ -200,6 +203,7 @@ async function main() {
         nonce: '2',
       },
       privateKeyHex: AGENT_PK,
+      domain,
     });
     const denied = await conn.simulateExecuteFromAgent({ payload: evil.payload, signature: evil.signature });
     assert(!denied.ok && denied.errorName === 'SelfEscalationRejected',
@@ -219,6 +223,7 @@ async function main() {
         nonce: '3',
       },
       privateKeyHex: AGENT_PK,
+      domain,
     });
     const exceeded = await conn.simulateExecuteFromAgent({ payload: over.payload, signature: over.signature });
     assert(!exceeded.ok && exceeded.errorName === 'AmountExceedsPerTx',

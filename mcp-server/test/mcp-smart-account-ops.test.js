@@ -92,6 +92,7 @@ async function callTool(name, args) {
   return JSON.parse(res.content[0].text);
 }
 
+let LAST_DOMAIN = null;
 async function setupAccount() {
   const { addressForPrivateKey } = await import('aegis-chain-eth');
   const out = await callTool('smart_account_setup', {
@@ -107,6 +108,7 @@ async function setupAccount() {
     ...WHITELIST,
   });
   assert.equal(out.success, true, JSON.stringify(out));
+  LAST_DOMAIN = out.domain;
   return out;
 }
 
@@ -125,7 +127,7 @@ test('T1 audit trail records setup/preview/execute/estimate_loss with full facts
   const preview = await callTool('smart_account_preview', { ...INTENT, nonce: 1 });
   assert.equal(preview.wouldExecute, null);
 
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
 
   // T4 preview-first: arm the exact digest with a signed preview.
   const armed = await callTool('smart_account_preview', { ...INTENT, nonce: 1, signature: signed.signature });
@@ -198,7 +200,7 @@ test('T2 metrics reflect preview count, execute success/failed, revert, nonce co
   await callTool('smart_account_preview', { ...INTENT, nonce: 1 });
 
   // T4 preview-first: arm the exact digest ×1（wouldExecute:true 也计数 preview）。
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
   const armed = await callTool('smart_account_preview', { ...INTENT, nonce: 1, signature: signed.signature });
   assert.equal(armed.wouldExecute, true, JSON.stringify(armed));
 
@@ -209,7 +211,7 @@ test('T2 metrics reflect preview count, execute success/failed, revert, nonce co
   // 超限 ×1（T4 迁移：preview 端 typed revert —— limit_rejected + revert 分类；
   // execute 端该 digest 永远无法 arm → fail-closed SimulationRequired）
   const big = { ...INTENT, amount: '250', nonce: '2' };
-  const signedBig = signSmartAccountIntent({ session: SESSION_BINDING, intent: big, privateKeyHex: AGENT_PK });
+  const signedBig = signSmartAccountIntent({ session: SESSION_BINDING, intent: big, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
   const bigPrev = await callTool('smart_account_preview', { ...big, nonce: 2, signature: signedBig.signature });
   assert.equal(bigPrev.wouldExecute, false);
   assert.equal(bigPrev.reason, 'AmountExceedsPerTx');
@@ -245,7 +247,7 @@ test('T3 tx lifecycle: execute returns status + tx_status re-checks on-chain rec
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
   await setupAccount();
 
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
 
   // T4 preview-first: arm the exact digest.
   const armed = await callTool('smart_account_preview', { ...INTENT, nonce: 1, signature: signed.signature });
@@ -281,7 +283,7 @@ test('T3 tx lifecycle: execute returns status + tx_status re-checks on-chain rec
 test('T3 tx ledger + audit persist into the state/audit files (durable facts)', async () => {
   const { signSmartAccountIntent } = await import('aegis-chain-eth');
   const setup = await setupAccount();
-  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK });
+  const signed = signSmartAccountIntent({ session: SESSION_BINDING, intent: INTENT, privateKeyHex: AGENT_PK, domain: LAST_DOMAIN });
 
   // T4 preview-first: arm the exact digest.
   const armed = await callTool('smart_account_preview', { ...INTENT, nonce: 1, signature: signed.signature });
