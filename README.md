@@ -19,7 +19,7 @@ Aegis     →  what it is allowed to do    (delegated authorization)
 
 - **Self-custody**: agent keys are generated on the agent/browser and never leave the caller
 - **Post-quantum root**: CRYSTALS-Dilithium2 (NIST FIPS 204) identity
-- **Tiered limits**: small amounts auto-approved, medium time-locked (revocable), large require human approval — enforced at the signing layer, not just recorded
+- **Tiered limits**: small amounts auto-approved, medium time-locked (revocable), large require human approval. The **hard boundary is the on-chain `SmartAccount`**; the signing layer is defence in depth and only holds while the process that supplies the passphrase is trusted (see the honest note below)
 - **Human takeover**: mid-operation control-change guard rolls back in-flight spends; 48h policy timelock on policy changes
 - **Session narrowing**: derived sessions can only narrow privileges, never widen
 - **Multi-chain**: one PQC root derives EVM (secp256k1) and Solana (ed25519) addresses
@@ -35,6 +35,10 @@ Aegis     →  what it is allowed to do    (delegated authorization)
 | `aegis-chain-eth` / `aegis-chain-sol` | EVM / Solana adapters derived from the PQC root |
 | `aegis-chain-adapters` | One PQC root → addresses on every supported chain |
 | `aegis-agent-mcp` | MCP server for Claude Desktop, Cursor, Continue |
+| `aegis-guardrail-x402` | Spend guardrail inside the x402 payment flow |
+| `aegis-guardrail-ap2` | AP2 evidence binding: the evidence must be the evidence that was authorized |
+| `aegis-guardrail-mandate` | Spend-mandate codec + reference verifier (spec v1) |
+| `aegis-erc8004` | ERC-8004 agent registry helpers |
 
 ## Quickstart
 
@@ -53,12 +57,14 @@ const decision = checkSpendAllowedTiered(
   { type: 'limit', maxPerTx: '10', maxDaily: '100' },
   { amount: '50', spentToday: '20' }
 );
+// → { allowed: false, reason: 'exceeds maxPerTx 10' }   (50 > maxPerTx 10)
 ```
 
 ## Security posture (honest)
 
 - Underlying crypto (`@noble/post-quantum`) is audited by the Noble team — that audit does **not** cover this repository.
 - The upper-layer composition (envelope KDF, takeover state machine, limit enforcement, session narrowing, multi-chain derivation) is **under audit** — see [docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md](docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md). Do not treat it as production-attested until the report is published.
+- **The signer subprocess is not a trust boundary.** It enforces policy for callers that cannot open the envelope, but the parent process supplies the passphrase, so whoever controls the parent can decrypt the key or re-seal the envelope with wider limits. Treat the signer as defence in depth; the only limit an agent cannot bypass is the one enforced on-chain.
 - Known open gaps are tracked in [SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md).
 - **Hard on-chain limits are EVM-first.** The SmartAccount carries per-tx / daily / account-level caps as typed on-chain reverts (INV-005/007). On Solana, limits are enforced by the guardrail (off-chain, signed snapshots + audit chain) — there is **no on-chain enforcement program yet**; treat Solana as soft-guardrail until a minimal on-chain limit program ships.
 

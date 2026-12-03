@@ -186,6 +186,13 @@ struct IntentFields {
 }
 ```
 
+> **Field naming (normative).** The Solidity struct names this slot `contractAddr`
+> because `contract` is a reserved word. In the canonical JSON payload — and in
+> every JS implementation — the same value travels as **`contract`**. It is the
+> same slot in the same position; only the label differs. Integrators must use
+> `contract` when building the payload, and reserve `contractAddr` for ABI/struct
+> literals.
+
 Digest (identical in JS and Solidity):
 
 ```
@@ -199,8 +206,8 @@ keccak256(abi.encodePacked(
 Signed by the **agent key**. 65-byte encoding as in §6.
 
 > Known wart: the mandate names the token by address (`asset`), while the intent
-> names it by symbol (`asset`) plus address (`contractAddr`). For settlement
-> sessions the rule is: `intent.contractAddr == mandate.asset`. v2 should unify
+> names it by symbol (`asset`) plus address (`contract`). For settlement
+> sessions the rule is: `intent.contract == mandate.asset`. v2 should unify
 > these.
 
 ---
@@ -229,7 +236,7 @@ Merchant-side, normative order. Any failure MUST reject.
 
 - **A1.** Recompute the intent digest; `ecrecover` → `agentKey` from M3/M7.
 - **A2.** `intent.sessionId == mandate.sessionId`.
-- **A3.** `intent.contractAddr == mandate.asset`.
+- **A3.** `intent.contract == mandate.asset` (see the field-naming note in §7).
 - **A4.** `intent.amount > 0` and `intent.amount ≤ maxPerTx`.
 - **A5.** `intent.recipient` is the merchant's receiving address.
 - **A6.** `intent.sessionIssuedAt == mandate.issuedAt` and
