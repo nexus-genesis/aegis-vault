@@ -42,6 +42,10 @@ import { createSecretResolverFromEnv } from '../mcp-server/src/kms-provider.js';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
 const strictChain = args.includes('--strict-chain');
+// --package-versions：只跑 [E] 版本 lockstep。发布流水线里的 preflight 需要
+// 全量检查，但「只想确认能不能发」的人（本地或发布前手动核对）不应该因为
+// 没配 CHAIN_RPC_URL 这类环境项而看到假的 FAIL —— 那会把版本 PASS 淹没掉。
+const versionsOnly = args.includes('--package-versions');
 
 const RESULTS = { PASS: 0, FAIL: 0, WARN: 0 };
 
@@ -263,10 +267,14 @@ function checkVersionConsistency() {
 // ── 主流程 ─────────────────────────────────────────────────────────────────
 async function main() {
   console.log(`Aegis Vault Release Preflight — cwd=${ROOT}`);
-  checkProfile();
-  await checkChainConfig();
-  checkStoreWritable();
-  await checkChainReachable();
+  if (versionsOnly) {
+    console.log('模式: --package-versions（仅 [E] 版本 lockstep，跳过 A–D 环境检查）');
+  } else {
+    checkProfile();
+    await checkChainConfig();
+    checkStoreWritable();
+    await checkChainReachable();
+  }
   checkVersionConsistency();
 
   console.log('\n──── 汇总 ────');

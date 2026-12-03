@@ -19,7 +19,8 @@
     "check:deny-list": "node scripts/sync-deny-list.mjs --check",
     "release:bump": "node scripts/release-bump.mjs",
     "release:bump:apply": "node scripts/release-bump.mjs --apply",
-    "release:preflight": "node scripts/release-preflight.mjs"
+    "release:preflight": "node scripts/release-preflight.mjs",
+    "release:check-deps": "node scripts/release-check-deps.mjs"
   },
   "dependencies": {
     "@octokit/rest": "^22.0.1",

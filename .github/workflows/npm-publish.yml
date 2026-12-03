@@ -64,6 +64,12 @@ jobs:
           NEXUS_PROFILE_FILE: ${{ inputs.profile_file || '' }}
         run: node scripts/release-preflight.mjs
 
+      # 依赖可解析（防「发得出去、装不上」）：mandate 依赖 chain-eth@^0.5.0，
+      # 而 registry 只有 0.4.0 —— 发布本身会成功，用户 npm i 才报 ETARGET。
+      # 顺序依据与下面 publish 循环一致；任何 FAIL 阻止进入 publish。
+      - name: Release dependency resolvability
+        run: node scripts/release-check-deps.mjs
+
       - name: Full regression (released packages)
         run: npm run test:release-packages
         timeout-minutes: 10
