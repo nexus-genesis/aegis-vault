@@ -515,6 +515,35 @@ contract SmartAccountTest is Test {
             v := byte(0, mload(add(sig, 96)))
         }
     }
+    // ── v2.1: registration / amount hardening (L-1, L-2) ─────────────────
+
+    function test_register_rejects_expired_session_L1() public {
+        bytes32 sid = 0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd;
+        vm.warp(1_800_000_000); // now_ms = 1.8e12 > EXPIRES_AT (1.7000036e12)
+        vm.prank(OWNER);
+        vm.expectRevert(SmartAccount.InvalidSession.selector);
+        acct.registerSession(
+            sid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 1000, 5000,
+            _arr("ethereum"), _arr("USDC"), _arr("0xContract"), _arr("transfer"), _arr("0xRecipient")
+        );
+    }
+
+    function test_register_rejects_zero_agent_address_L1() public {
+        bytes32 sid = 0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee;
+        vm.prank(OWNER);
+        vm.expectRevert(SmartAccount.InvalidAgent.selector);
+        acct.registerSession(
+            sid, "agent-1", address(0), ISSUED_AT, EXPIRES_AT, 1000, 5000,
+            _arr("ethereum"), _arr("USDC"), _arr("0xContract"), _arr("transfer"), _arr("0xRecipient")
+        );
+    }
+
+    function test_zero_amount_rejected_L2() public {
+        SmartAccount.IntentFields memory i = _intent(0, 1);
+        bytes memory sig = _signIntent(acct, i);
+        vm.expectRevert(SmartAccount.ZeroAmount.selector);
+        acct.executeFromAgent(i, sig);
+    }
 }
 
 /**

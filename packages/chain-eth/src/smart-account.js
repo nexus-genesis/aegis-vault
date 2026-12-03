@@ -678,6 +678,11 @@ export class SmartAccount {
       amount = binding.amount;
     }
 
+    // 6d. Zero amount is rejected (parity with the contract's ZeroAmount).
+    if (amountBig === 0n) {
+      return { ok: false, reason: 'amount must be > 0 (INV-002)' };
+    }
+
     // 7b. Per-tx hard ceiling (INV-007).
     if (s.maxPerTx !== null && amountBig > BigInt(s.maxPerTx)) {
       return {

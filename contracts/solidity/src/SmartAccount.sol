@@ -140,6 +140,7 @@ contract SmartAccount {
     event Frozen(address by);
     event Unfrozen(address by);
     event LimitReduced(bytes32 indexed sessionId, uint256 newMaxPerTx, uint256 newMaxDaily);
+    event SettlementEnabled(bytes32 indexed sessionId, address indexed token);
 
     // ── Errors ────────────────────────────────────────────────────────────
     error NotOwner(address caller);
@@ -163,7 +164,10 @@ contract SmartAccount {
     error TransferFailed();
     error Reentrant();
     error SettlementTokenZero();
+    error SettlementTokenNotContract();
     error TokenMismatch();
+    error InvalidAgent();
+    error ZeroAmount();
 
     // ── Constructor ───────────────────────────────────────────────────────
     constructor(address _owner, address _emergencyKey, uint256 _accountMaxDaily) {
@@ -228,6 +232,8 @@ contract SmartAccount {
         string[] calldata allowedRecipients
     ) external onlyOwner notFrozen {
         if (expiresAt <= issuedAt) revert InvalidSession();
+        if (expiresAt <= _blockTimestampMs()) revert InvalidSession(); // no already-expired sessions
+        if (agentEvmAddress == address(0)) revert InvalidAgent(); // no ghost sessions
         if (maxPerTx == 0 && maxDaily == 0) revert InvalidSession();
         if (maxPerTx == type(uint256).max || maxDaily == type(uint256).max) revert InvalidSession();
         if (sessions[sessionId].agentEvmAddress != address(0)) revert SessionExists(sessionId);
@@ -267,7 +273,9 @@ contract SmartAccount {
     function enableSettlement(bytes32 sessionId, address token) external onlyOwner notFrozen {
         if (sessions[sessionId].agentEvmAddress == address(0)) revert NotRegistered(sessionId);
         if (token == address(0)) revert SettlementTokenZero();
+        if (token.code.length == 0) revert SettlementTokenNotContract();
         settlementToken[sessionId] = token;
+        emit SettlementEnabled(sessionId, token);
     }
 
     // ── EMERGENCY (brake-only, INV-006) ──────────────────────────────────
@@ -355,6 +363,7 @@ contract SmartAccount {
 
         // 6. Per-tx ceiling (INV-007). 0 is a hard stop: no amount > 0 passes.
         uint256 amount = intent.amount;
+        if (amount == 0) revert ZeroAmount();
         if (amount > s.maxPerTx) revert AmountExceedsPerTx(s.maxPerTx);
 
         // 6b. Account-level cumulative ceiling (INV-007). Whole 1h buckets that
@@ -384,6 +393,9 @@ contract SmartAccount {
         if (token != address(0)) {
             address to = _parseAddress(intent.recipient);
             if (to == address(0)) revert InvalidRecipient();
+            // A bound token must be a contract; an EOA would make `call`
+            // succeed with empty returndata and fake a settlement (M-2).
+            if (token.code.length == 0) revert SettlementTokenNotContract();
             _safeTransfer(token, to, amount);
         }
         emit Executed(intent.sessionId, txId, amount);

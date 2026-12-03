@@ -281,4 +281,28 @@ contract SettlementTest is Test {
         assertEq(token.balanceOf(address(acct)), acctBefore, "account untouched");
         assertEq(token.balanceOf(RECIPIENT), 0, "recipient untouched");
     }
+
+    // ── v2.1: M-2 / L-5 — bound token must be a contract, and binding is observable ──
+
+    event SettlementEnabled(bytes32 indexed sessionId, address indexed token);
+
+    function test_enable_settlement_rejects_eoa_M2() public {
+        bytes32 sid = 0xefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef;
+        vm.startPrank(OWNER);
+        acct.registerSession(
+            sid, "agent-1", GOLDEN_ADDR, ISSUED_AT, EXPIRES_AT, 1000, 5000,
+            _arr("ethereum"), _arr("USDC"), _arr("0xToken"), _arr("transfer"),
+            _arr(vm.toString(RECIPIENT))
+        );
+        vm.expectRevert(SmartAccount.SettlementTokenNotContract.selector);
+        acct.enableSettlement(sid, address(0xdead));
+        vm.stopPrank();
+    }
+
+    function test_enable_settlement_emits_event_L5() public {
+        vm.expectEmit(true, true, false, true, address(acct));
+        emit SettlementEnabled(SESSION_ID, address(token));
+        vm.prank(OWNER);
+        acct.enableSettlement(SESSION_ID, address(token));
+    }
 }
