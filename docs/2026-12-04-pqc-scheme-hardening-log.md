@@ -111,7 +111,9 @@
 - 修正 `examples/package.json` 的过期范围（此前未被脚本扫描，导致 `npm install`
   报 `ETARGET aegis-chain-adapters@^0.4.0`）；
 - 将 `examples/package.json` 加入 `release-bump.mjs` 的 `SCAN` 列表，防止复发；
-- 还原 `npm install` 带出的 4 个文件 644→755 权限漂移（无内容变更，未提交）。
+- 将 4 个 bin 入口（`mcp-server/src/index.js`、`mcp-server/src/keeper-main.js`、
+  `packages/agent-keys-cli/src/cli.js`、`packages/agent-keys-mcp/src/server.js`）在 git
+  索引中固定为 `100755`，避免 `npm install` 反复产生 644→755 的 mode 漂移。
 
 说明：脚本按既有规则 bump minor 时保留 patch 位，因此 `chain-sol` / `chain-adapters`
 为 `0.5.2`；内部范围统一为 `^0.5.0`，可正常解析。
@@ -120,7 +122,7 @@
 
 | 校验 | 结果 |
 |---|---|
-| `npm test`（全部 workspace） | exit 0；各 workspace 全通过（mcp-server 末段 263/263） |
+| `npm test`（全部 workspace） | exit 0；各 workspace 全通过。mcp-server 共 263 个用例：Node ≥22.5（有 `node:sqlite`）为 263 pass / 0 skip；低版本 Node 跳过 18 个 sqlite 用例，即 245 pass + 18 skip |
 | `forge test --use 0.8.24` | 94 passed / 0 failed |
 | `node scripts/sync-deny-list.mjs --check` | OK（31 self-escalation + 9 allowance-surface） |
 | `node scripts/release-check-deps.mjs --quiet` | PASS（15 个内部引用，0 失败，1 提醒） |
