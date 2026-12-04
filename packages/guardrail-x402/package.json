@@ -22,7 +22,7 @@
     "url": "git+https://github.com/nexus-genesis/aegis-vault.git"
   },
   "dependencies": {
-    "aegis-vault": "^0.7.0"
+    "aegis-vault": "^0.8.0"
   },
   "scripts": {
     "test": "node --test"

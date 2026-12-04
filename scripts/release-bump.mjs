@@ -52,6 +52,7 @@ const SCAN = [
   'packages/registry-8004/package.json',
   'packages/agent-keys-cli/package.json',
   'packages/agent-keys-mcp/package.json',
+  'examples/package.json',
 ];
 
 const apply = process.argv.includes('--apply');

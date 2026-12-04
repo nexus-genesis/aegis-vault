@@ -1,6 +1,6 @@
 {
   "name": "aegis-chain-adapters",
-  "version": "0.4.2",
+  "version": "0.5.2",
   "description": "Aegis Vault cross-chain adapters — one PQC root identity derives addresses on Nexus (ng1), Ethereum (secp256k1), and Solana (ed25519). Private keys never leave the agent/browser.",
   "type": "module",
   "main": "src/index.js",
@@ -37,9 +37,9 @@
   },
   "dependencies": {
     "@noble/hashes": "^1.4.0",
-    "aegis-vault": "^0.7.0",
-    "aegis-chain-eth": "^0.7.0",
-    "aegis-chain-sol": "^0.4.0"
+    "aegis-vault": "^0.8.0",
+    "aegis-chain-eth": "^0.8.0",
+    "aegis-chain-sol": "^0.5.0"
   },
   "devDependencies": {
     "@noble/post-quantum": "^0.6.1"
