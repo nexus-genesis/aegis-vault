@@ -80,6 +80,60 @@ import {
 /** Default rolling window for cumulative spend accounting (24h). */
 export const DEFAULT_DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+// ── Session signature-scheme identity (PHASE 2) ───────────────────────────
+// A session records WHICH scheme its agent credential is expected to use, so
+// downstream verification can dispatch explicitly instead of inferring from
+// whichever credential happens to be present (the v1 EVM-precedence ambiguity).
+export const SIGNATURE_SCHEME_ECDSA = 'ecdsa-secp256k1';
+export const SIGNATURE_SCHEME_ML_DSA_44 = 'ml-dsa-44';
+
+/**
+ * Infer the default signature scheme from the credential the owner supplied.
+ * Kept backward compatible: when both are present the EVM address wins (v1
+ * precedence). Callers that need the other scheme must pass `signatureScheme`.
+ * @param {{agentPublicKey?: string|Buffer, agentEvmAddress?: string}} [creds]
+ * @returns {string|null}
+ */
+export function defaultSignatureScheme({ agentPublicKey, agentEvmAddress } = {}) {
+  if (agentEvmAddress) return SIGNATURE_SCHEME_ECDSA;
+  if (agentPublicKey) return SIGNATURE_SCHEME_ML_DSA_44;
+  return null;
+}
+
+const KNOWN_SESSION_SCHEMES = new Set([SIGNATURE_SCHEME_ECDSA, SIGNATURE_SCHEME_ML_DSA_44]);
+
+/**
+ * Resolve the scheme a new session should record and validate it against the
+ * credential actually supplied.
+ *
+ * D3 (transitional): an explicit scheme must match a supplied credential;
+ * omitting it keeps v1 EVM precedence but emits a warning so dual-credential
+ * callers migrate. A later version can make the explicit scheme mandatory.
+ * @returns {{ok: true, scheme: string, warning?: string} | {ok: false, reason: string}}
+ */
+function resolveSignatureScheme({ agentPublicKey, agentEvmAddress, signatureScheme }) {
+  if (signatureScheme !== undefined && signatureScheme !== null) {
+    if (!KNOWN_SESSION_SCHEMES.has(signatureScheme)) {
+      return { ok: false, reason: `registerSession: unknown signatureScheme "${signatureScheme}" (fail-closed)` };
+    }
+    if (signatureScheme === SIGNATURE_SCHEME_ECDSA && !agentEvmAddress) {
+      return { ok: false, reason: 'registerSession: signatureScheme ecdsa-secp256k1 requires agentEvmAddress' };
+    }
+    if (signatureScheme === SIGNATURE_SCHEME_ML_DSA_44 && !agentPublicKey) {
+      return { ok: false, reason: 'registerSession: signatureScheme ml-dsa-44 requires agentPublicKey' };
+    }
+    return { ok: true, scheme: signatureScheme };
+  }
+  if (agentPublicKey && agentEvmAddress) {
+    return {
+      ok: true,
+      scheme: SIGNATURE_SCHEME_ECDSA,
+      warning: 'both agentPublicKey and agentEvmAddress supplied without signatureScheme; defaulting to ecdsa-secp256k1 (EVM precedence) — pass signatureScheme explicitly',
+    };
+  }
+  return { ok: true, scheme: defaultSignatureScheme({ agentPublicKey, agentEvmAddress }) };
+}
+
 // ── v2 whole-bucket window (mirrors Solidity) ─────────────────────────────
 /** Bucket width: a bucket overlapping the last 24h is counted in full. */
 export const BUCKET_MS = 60 * 60 * 1000;
@@ -384,6 +438,8 @@ export class SmartAccount {
    *   caller-supplied key)
    * @param {string} [opts.agentEvmAddress] - agent's EVM address used to
    *   verify canonical digest signatures (Solidity parity path)
+   * @param {string} [opts.signatureScheme] - explicit session signature scheme
+   *   (`ecdsa-secp256k1` | `ml-dsa-44`); defaults from the supplied credential
    * @param {string|number} opts.issuedAt - ms epoch
    * @param {string|number} opts.expiresAt - ms epoch (mandatory)
    * @param {object} [opts.whitelist] - { allowedChains?, allowedAssets?,
@@ -391,7 +447,7 @@ export class SmartAccount {
    * @param {string|number} [opts.maxPerTx] - session per-tx ceiling
    * @param {string|number} [opts.maxDaily] - session cumulative ceiling
    */
-  registerSession({ by, sessionId, agentId, agentPublicKey, agentEvmAddress, issuedAt, expiresAt, whitelist, maxPerTx, maxDaily }) {
+  registerSession({ by, sessionId, agentId, agentPublicKey, agentEvmAddress, signatureScheme, issuedAt, expiresAt, whitelist, maxPerTx, maxDaily }) {
     if (by !== this.owner) {
       return { ok: false, reason: 'registerSession: only the account owner may register a session (INV-005)' };
     }
@@ -401,6 +457,8 @@ export class SmartAccount {
     if (!agentPublicKey && !agentEvmAddress) {
       return { ok: false, reason: 'agentPublicKey or agentEvmAddress required' };
     }
+    const resolvedScheme = resolveSignatureScheme({ agentPublicKey, agentEvmAddress, signatureScheme });
+    if (!resolvedScheme.ok) return { ok: false, reason: resolvedScheme.reason };
     const issued = Number(issuedAt);
     const expires = Number(expiresAt);
     if (!Number.isFinite(issued) || issued <= 0) return { ok: false, reason: 'invalid issuedAt' };
@@ -426,6 +484,7 @@ export class SmartAccount {
         ? (typeof agentPublicKey === 'string' ? agentPublicKey : Buffer.from(agentPublicKey).toString('hex'))
         : null,
       agentEvmAddress: agentEvmAddress || null,
+      signatureScheme: resolvedScheme.scheme,
       issuedAt: issued,
       expiresAt: expires,
       whitelist: normalizedWhitelist,
@@ -435,7 +494,9 @@ export class SmartAccount {
       lastNonce: 0n,
       spendBuckets: new Map(),
     });
-    return { ok: true, sessionId };
+    return resolvedScheme.warning
+      ? { ok: true, sessionId, warning: resolvedScheme.warning }
+      : { ok: true, sessionId };
   }
 
   /**
@@ -665,6 +726,11 @@ export class SmartAccount {
     //    which is Policy-Engine territory. The Smart Account is the HARD LIMIT
     //    layer: it enforces per-tx and cumulative ceilings directly (below),
     //    deterministically and without tiering.
+    // Dispatch on the session's recorded scheme, not on whichever credential
+    // happens to be present. An unrecognised scheme fails closed.
+    if (!KNOWN_SESSION_SCHEMES.has(s.signatureScheme)) {
+      return { ok: false, reason: `session ${sessionId} has unknown signatureScheme ${s.signatureScheme} (fail-closed)` };
+    }
     let amountBig;
     let amount;
     if (preview) {
@@ -683,7 +749,7 @@ export class SmartAccount {
         return { ok: false, reason: `amount/signature binding failed: invalid claimedAmount: ${claimedAmount} (INV-002)` };
       }
       amount = String(amountBig);
-    } else if (s.agentEvmAddress) {
+    } else if (s.signatureScheme === SIGNATURE_SCHEME_ECDSA) {
       const decoded = decodeAssetIntentPayload(payload);
       if (!decoded.valid) {
         return { ok: false, reason: `amount/signature binding failed: ${decoded.error} (INV-002)` };

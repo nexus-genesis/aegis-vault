@@ -18,11 +18,12 @@ Aegis     →  what it is allowed to do    (delegated authorization)
 ## What it does
 
 - **Self-custody**: agent keys are generated on the agent/browser and never leave the caller
-- **Post-quantum root**: CRYSTALS-Dilithium2 (NIST FIPS 204) identity
+- **Post-quantum root**: CRYSTALS-Dilithium2 / ML-DSA-44 (NIST FIPS 204) identity
 - **Tiered limits**: small amounts auto-approved, medium time-locked (revocable), large require human approval. The **hard boundary is the on-chain `SmartAccount`**; the signing layer is defence in depth and only holds while the process that supplies the passphrase is trusted (see the honest note below)
 - **Human takeover**: mid-operation control-change guard rolls back in-flight spends; 48h policy timelock on policy changes
 - **Session narrowing**: derived sessions can only narrow privileges, never widen
 - **Multi-chain**: one PQC root derives EVM (secp256k1) and Solana (ed25519) addresses
+- **On-chain caveat**: the `SmartAccount` authenticates a registered EVM address via secp256k1 `ecrecover`; it does **not** verify that the address was derived from the PQC root (`registerSession` only rejects the zero address). PQC-derived address is an off-chain convention, not an on-chain credential
 
 ## Packages
 

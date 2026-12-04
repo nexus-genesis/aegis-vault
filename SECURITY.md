@@ -2,7 +2,7 @@
 
 ## Project Status
 
-Aegis Vault is an **open security standard and reference implementation** for autonomous AI agents. The published npm packages (`aegis-vault` / `agent-sdk` / `chain-eth` / `chain-sol` / `chain-adapters`) provide self-custody key management, post-quantum (Dilithium2, NIST FIPS 204) signatures, and human takeover. A self-audit has been completed ([docs/SECURITY_AUDIT_REPORT_2026-08-07.md](docs/SECURITY_AUDIT_REPORT_2026-08-07.md)); a formal third-party audit is recommended before production use.
+Aegis Vault is an **open security standard and reference implementation** for autonomous AI agents. The published npm packages (`aegis-vault` / `agent-sdk` / `chain-eth` / `chain-sol` / `chain-adapters`) provide self-custody key management, post-quantum (Dilithium2 / ML-DSA-44, NIST FIPS 204) signatures, and human takeover. Note: on-chain `SmartAccount` authentication is secp256k1 `ecrecover` against the owner-registered `agentEvmAddress`; the contract does not verify that the address was derived from the PQC root, and no PQC signature is verified on-chain today. A self-audit has been completed ([docs/SECURITY_AUDIT_REPORT_2026-08-07.md](docs/SECURITY_AUDIT_REPORT_2026-08-07.md)); a formal third-party audit is recommended before production use.
 
 The original NexusGenesis **L1 testnet** (at [nexus-genesis.top](https://nexus-genesis.top)) was retired in 2026-09 (no third-party users, no economic value; chain history and governance records were snapshotted before shutdown). It is **not part of aegis-vault**: no aegis-* package depends on it. mcp-server's legacy forum/governance proxy tools require an explicit `NEXUSGENESIS_API` to be set against a live backend.
 

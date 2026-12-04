@@ -5,7 +5,12 @@ import {
   SUPPORTED_CHAINS,
   deriveChainAddresses,
   deriveChainAddress,
-  deriveAgentFingerprint
+  deriveAgentFingerprint,
+  deriveChainDomainSeed,
+  deriveChainAddressV2,
+  deriveChainAddressesV2,
+  deriveChainAddressV2FromPQC,
+  deriveChainAddressesV2FromPQC
 } from './registry.js';
 import {
   deriveEthWallet,
@@ -19,12 +24,24 @@ import {
   signMessage as signSol,
   verifyMessage as verifySol
 } from 'aegis-chain-sol';
+import {
+  SIGNATURE_SCHEMES,
+  isKnownSignatureScheme,
+  getSignatureScheme,
+  verifyWithScheme,
+  defaultSignatureSchemeForCredential
+} from './signature-schemes.js';
 
 export {
   SUPPORTED_CHAINS,
   deriveChainAddresses,
   deriveChainAddress,
   deriveAgentFingerprint,
+  deriveChainDomainSeed,
+  deriveChainAddressV2,
+  deriveChainAddressesV2,
+  deriveChainAddressV2FromPQC,
+  deriveChainAddressesV2FromPQC,
   deriveEthWallet,
   deriveEthWalletFromPQC,
   signEth,
@@ -32,12 +49,27 @@ export {
   deriveSolWallet,
   deriveSolWalletFromPQC,
   signSol,
-  verifySol
+  verifySol,
+  SIGNATURE_SCHEMES,
+  isKnownSignatureScheme,
+  getSignatureScheme,
+  verifyWithScheme,
+  defaultSignatureSchemeForCredential
 };
 
 export default {
   SUPPORTED_CHAINS,
   deriveChainAddresses,
   deriveChainAddress,
-  deriveAgentFingerprint
+  deriveAgentFingerprint,
+  deriveChainDomainSeed,
+  deriveChainAddressV2,
+  deriveChainAddressesV2,
+  deriveChainAddressV2FromPQC,
+  deriveChainAddressesV2FromPQC,
+  SIGNATURE_SCHEMES,
+  isKnownSignatureScheme,
+  getSignatureScheme,
+  verifyWithScheme,
+  defaultSignatureSchemeForCredential
 };

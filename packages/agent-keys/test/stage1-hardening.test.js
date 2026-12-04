@@ -253,3 +253,69 @@ test('getEncryptionInfo exposes the floors for inspection/migration', () => {
   assert.equal(info.aadBound, true);
   assert.equal(info.kdf.floors.iterations, 310000);
 });
+
+// ─── 4. Envelope v2 scheme metadata (PHASE 2) ─────────────────────────────
+
+test('v2 envelope records the PQC key scheme in AAD-bound metadata', () => {
+  const key = Buffer.from('12'.repeat(32), 'hex');
+  const env = encryptPrivateKey(key, 'correct horse battery staple');
+  assert.equal(env.metadata.schemeId, 'ml-dsa-44');
+  assert.equal(env.metadata.schemeVersion, 1);
+  assert.deepEqual(decryptPrivateKey(env, 'correct horse battery staple'), key);
+});
+
+test('v2: an unknown key scheme fails closed before decryption', () => {
+  const key = Buffer.from('34'.repeat(32), 'hex');
+  const env = encryptPrivateKey(key, 'correct horse battery staple');
+  env.metadata.schemeId = 'quantum-magic';
+  assert.throws(
+    () => decryptPrivateKey(env, 'correct horse battery staple'),
+    (err) => err.code === 'UNKNOWN_SCHEME'
+  );
+});
+
+test('v2: an unsupported scheme version fails closed', () => {
+  const key = Buffer.from('56'.repeat(32), 'hex');
+  const env = encryptPrivateKey(key, 'correct horse battery staple');
+  env.metadata.schemeVersion = 9;
+  assert.throws(
+    () => decryptPrivateKey(env, 'correct horse battery staple'),
+    (err) => err.code === 'UNKNOWN_SCHEME'
+  );
+});
+
+test('v2: a pre-scheme envelope without scheme fields still decrypts (compat)', () => {
+  // Build a v2 envelope exactly as the code did BEFORE scheme metadata existed:
+  // same AAD shape, metadata carrying no schemeId/schemeVersion.
+  const key = Buffer.from('78'.repeat(32), 'hex');
+  const password = 'correct horse battery staple';
+  const salt = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(12);
+  const derived = crypto.pbkdf2Sync(password, salt, 310000, 32, 'sha512');
+  const metadata = { legacy: true, createdAt: new Date().toISOString(), keyLength: key.length };
+  const kdf = { algorithm: 'pbkdf2-sha512', iterations: 310000, salt: salt.toString('hex'), keyLength: 32 };
+  const aad = Buffer.from(JSON.stringify({
+    envelope: 2, version: '2.0', kdf, cipher: 'aes-256-gcm', iv: iv.toString('hex'), metadata
+  }), 'utf8');
+  const cipher = crypto.createCipheriv('aes-256-gcm', derived, iv, { authTagLength: 16 });
+  cipher.setAAD(aad);
+  let ciphertext = cipher.update(key.toString('hex'), 'utf8', 'hex');
+  ciphertext += cipher.final('hex');
+  const env = {
+    envelope: 2,
+    version: '2.0',
+    kdf,
+    cipher: 'aes-256-gcm',
+    iv: iv.toString('hex'),
+    ciphertext,
+    authTag: cipher.getAuthTag().toString('hex'),
+    metadata
+  };
+  assert.deepEqual(decryptPrivateKey(env, password), key);
+});
+
+test('getEncryptionInfo exposes supported key schemes', () => {
+  const info = getEncryptionInfo();
+  assert.equal(info.schemeAwareMetadata, true);
+  assert.equal(info.keySchemes['ml-dsa-44'], 1);
+});

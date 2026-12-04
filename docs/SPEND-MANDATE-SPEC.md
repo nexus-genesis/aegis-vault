@@ -84,7 +84,7 @@ half the story.
 |---|---|
 | **Account** | The `SmartAccount` contract that holds the funds (`account` in the mandate). |
 | **Owner** | The EOA that controls the Account (`SmartAccount.owner()`). |
-| **Agent key** | The secp256k1 key that signs payment authorizations (`agentEvmAddress` on-chain). It never holds funds. |
+| **Agent key** | The secp256k1 key that signs payment authorizations (`agentEvmAddress` on-chain). It never holds funds. The on-chain contract stores whatever non-zero address the owner registered; M7 reconciliation compares that address to the mandate, but neither the chain nor this spec proves the address was derived from a PQC root. |
 | **Session** | The on-chain record of a mandate (`SmartAccount.sessions(sessionId)`). |
 | **Settlement token** | The ERC-20 the Account pays from (`SmartAccount.settlementToken(sessionId)`). Bound by the owner via `enableSettlement`. |
 | **Merchant** | The party accepting payment and verifying the mandate. |

@@ -11,6 +11,7 @@
  * Extracted from NexusGenesis src/wallet/walletEncryption.js.
  */
 import crypto from 'node:crypto';
+import { PQC_SCHEME_ID, PQC_SCHEME_VERSION, KNOWN_PQC_SCHEMES } from './pqc.js';
 
 const KDF_ALGORITHM = 'pbkdf2-sha512';
 const KDF_ITERATIONS = 310_000;
@@ -74,6 +75,32 @@ function envelopeAAD({ envelope, version, kdf, cipher, iv, metadata }) {
   return Buffer.from(JSON.stringify({ envelope, version, kdf, cipher, iv, metadata }), 'utf8');
 }
 
+/**
+ * Fail closed on an unknown key scheme (PHASE 2).
+ *
+ * v2 envelopes carry `metadata.schemeId` / `metadata.schemeVersion` bound into
+ * the AAD. A field that is absent is a legacy (pre-scheme) envelope and is
+ * tolerated for backward compatibility; a field that is present but names an
+ * unknown scheme or an unsupported version is rejected before any key material
+ * is derived. v1 envelopes predate scheme metadata entirely and skip this.
+ * @param {string} [schemeId]
+ * @param {number|string} [schemeVersion]
+ */
+function assertKnownScheme(schemeId, schemeVersion) {
+  if (schemeId === undefined || schemeId === null || schemeId === '') return; // legacy envelope
+  const maxVersion = KNOWN_PQC_SCHEMES[schemeId];
+  if (maxVersion === undefined) {
+    throw new WalletEncryptionError(`Unknown key scheme: ${schemeId}`, 'UNKNOWN_SCHEME');
+  }
+  const version = Number(schemeVersion);
+  if (!Number.isInteger(version) || version < 1 || version > maxVersion) {
+    throw new WalletEncryptionError(
+      `Unsupported version ${schemeVersion} for key scheme ${schemeId}`,
+      'UNKNOWN_SCHEME'
+    );
+  }
+}
+
 function assertKdfFloor(kdf) {
   const iterations = kdf.iterations;
   if (!Number.isInteger(iterations) || iterations < KDF_ITERATIONS_FLOOR) {
@@ -117,8 +144,18 @@ export function encryptPrivateKey(privateKey, password, metadata = {}) {
   const iv = crypto.randomBytes(IV_LENGTH);
   const key = deriveKey(password, salt);
 
+  // PHASE 2: record the key scheme in the AAD-bound metadata. Defaults to the
+  // package's PQC scheme; callers that wrap another key type must opt in
+  // explicitly. Unknown schemes are rejected here (fail fast) and again at
+  // decryption (fail closed).
+  const schemeId = metadata.schemeId ?? PQC_SCHEME_ID;
+  const schemeVersion = metadata.schemeVersion ?? PQC_SCHEME_VERSION;
+  assertKnownScheme(schemeId, schemeVersion);
+
   const envelopeMetadata = {
     ...metadata,
+    schemeId,
+    schemeVersion,
     createdAt: new Date().toISOString(),
     keyLength: pkBuffer.length
   };
@@ -179,7 +216,12 @@ export function decryptPrivateKey(envelope, password) {
   }
 
   const isV2 = envelope.envelope === ENVELOPE_VERSION;
-  if (isV2) assertKdfFloor(envelope.kdf);
+  if (isV2) {
+    assertKdfFloor(envelope.kdf);
+    // Unknown scheme fails closed before deriving key material. Missing scheme
+    // fields (pre-scheme v2 envelopes) stay decryptable.
+    assertKnownScheme(envelope.metadata?.schemeId, envelope.metadata?.schemeVersion);
+  }
 
   const salt = Buffer.from(envelope.kdf.salt, 'hex');
   const iv = Buffer.from(envelope.iv, 'hex');
@@ -259,6 +301,8 @@ export function getEncryptionInfo() {
     envelopeVersion: ENVELOPE_VERSION,
     cipher: CIPHER_ALGORITHM,
     aadBound: true,
+    schemeAwareMetadata: true,
+    keySchemes: { ...KNOWN_PQC_SCHEMES },
     kdf: {
       algorithm: KDF_ALGORITHM,
       iterations: KDF_ITERATIONS,

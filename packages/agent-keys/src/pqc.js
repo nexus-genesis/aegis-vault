@@ -53,6 +53,17 @@ export const DILITHIUM2_PUBLIC_KEY_LENGTH = 1312;
 export const DILITHIUM2_PRIVATE_KEY_LENGTH = 2560;
 export const DILITHIUM2_SIGNATURE_LENGTH = 2420;
 
+// ── Signature scheme identity (PHASE 2) ───────────────────────────────────
+// `ml-dsa-44` is the FIPS 204 name for the parameter set this code has
+// historically called "Dilithium2" (same lattice scheme, final standard name).
+// Scheme metadata travels with keys and encrypted envelopes so verifiers can
+// dispatch on it and fail closed on an unknown scheme instead of guessing.
+export const PQC_SCHEME_ID = 'ml-dsa-44';
+export const PQC_SCHEME_VERSION = 1;
+
+/** Known scheme ids → highest supported schemeVersion. */
+export const KNOWN_PQC_SCHEMES = Object.freeze({ [PQC_SCHEME_ID]: PQC_SCHEME_VERSION });
+
 /**
  * Generate a Dilithium2 key pair.
  * @returns {Promise<{ publicKey: Buffer, privateKey: Buffer }>}
@@ -169,6 +180,8 @@ export function checkNonce(nonce, usedNonces) {
 export function getPQCInfo() {
   return {
     algorithm: 'Dilithium2',
+    schemeId: PQC_SCHEME_ID,
+    schemeVersion: PQC_SCHEME_VERSION,
     library: '@noble/post-quantum',
     publicKeyLength: DILITHIUM2_PUBLIC_KEY_LENGTH,
     privateKeyLength: DILITHIUM2_PRIVATE_KEY_LENGTH,

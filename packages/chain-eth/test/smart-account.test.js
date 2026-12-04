@@ -688,6 +688,142 @@ test('INV-003: session valid at registration but expired at execution is rejecte
 
 // ─── P0-5 cross-validation: emergencyReduceLimit robustness ──────────────
 
+// ─── PHASE 2: session signature-scheme metadata ──────────────────────────
+
+test('registerSession records ml-dsa-44 for a PQC-only session', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  registerDefaultSession(acct, session, wallet);
+  assert.equal(acct.getSession('s1').signatureScheme, 'ml-dsa-44');
+});
+
+test('registerSession records ecdsa-secp256k1 when an EVM address is supplied', async () => {
+  const acct = createSmartAccount({
+    owner: OWNER,
+    emergencyKey: EMERGENCY,
+    policy: { type: 'limit', maxPerTx: '100', maxDaily: '500' },
+  });
+  const evmAddress = addressForPrivateKey('0x' + '11'.repeat(32));
+  const now = Date.now();
+  const r = acct.registerSession({
+    by: OWNER,
+    sessionId: 'evm-1',
+    agentId: 'agent-evm',
+    agentEvmAddress: evmAddress,
+    issuedAt: now,
+    expiresAt: now + 60 * 60 * 1000,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(acct.getSession('evm-1').signatureScheme, 'ecdsa-secp256k1');
+});
+
+test('registerSession keeps EVM precedence for a dual-credential session (transitional D3)', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  const evmAddress = addressForPrivateKey('0x' + '22'.repeat(32));
+  const r = acct.registerSession({
+    by: OWNER,
+    sessionId: 'dual',
+    agentId: 'agent-dual',
+    agentPublicKey: wallet.publicKey,
+    agentEvmAddress: evmAddress,
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(acct.getSession('dual').signatureScheme, 'ecdsa-secp256k1');
+  assert.match(String(r.warning), /EVM precedence/);
+});
+
+test('registerSession honours an explicit signatureScheme', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  const r = acct.registerSession({
+    by: OWNER,
+    sessionId: 'explicit',
+    agentId: 'agent-1',
+    agentPublicKey: wallet.publicKey,
+    signatureScheme: 'ml-dsa-44',
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(acct.getSession('explicit').signatureScheme, 'ml-dsa-44');
+});
+
+// ─── PHASE 3: scheme validation + scheme-driven dispatch ─────────────────
+
+test('PHASE 3: registerSession rejects an unknown signatureScheme (fail-closed)', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  const r = acct.registerSession({
+    by: OWNER,
+    sessionId: 'unknown-scheme',
+    agentId: session.agentId,
+    agentPublicKey: wallet.publicKey,
+    signatureScheme: 'rsa-pkcs1',
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /unknown signatureScheme/);
+  assert.equal(acct.getSession('unknown-scheme'), null);
+});
+
+test('PHASE 3: an explicit scheme must match a supplied credential', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  const ecdsaOnly = acct.registerSession({
+    by: OWNER,
+    sessionId: 'ecdsa-no-addr',
+    agentId: session.agentId,
+    agentPublicKey: wallet.publicKey,
+    signatureScheme: 'ecdsa-secp256k1',
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(ecdsaOnly.ok, false);
+  assert.match(ecdsaOnly.reason, /requires agentEvmAddress/);
+
+  const pqcNoKey = acct.registerSession({
+    by: OWNER,
+    sessionId: 'pqc-no-key',
+    agentId: session.agentId,
+    agentEvmAddress: addressForPrivateKey('0x' + '44'.repeat(32)),
+    signatureScheme: 'ml-dsa-44',
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(pqcNoKey.ok, false);
+  assert.match(pqcNoKey.reason, /requires agentPublicKey/);
+});
+
+test('PHASE 3: dispatch follows the recorded scheme — explicit ml-dsa-44 wins over a present EVM address', async () => {
+  const { wallet, acct, session } = await setupAccount();
+  session.__wallet = wallet;
+  // Both credentials present; the explicit scheme must select the PQC path.
+  registerDefaultSession(acct, session, wallet, {
+    agentEvmAddress: addressForPrivateKey('0x' + '55'.repeat(32)),
+    signatureScheme: 'ml-dsa-44',
+  });
+  assert.equal(acct.getSession('s1').signatureScheme, 'ml-dsa-44');
+
+  const { canonical, sig } = await makeSignedIntent(session, {
+    action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '10',
+    recipient: '0x00000000000000000000000000000000000000b0', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer',
+  }, 1);
+  const res = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '10', sessionId: 's1', nonce: 1 });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.amount, '10');
+});
+
 test('INV-006: emergencyReduceLimit fails closed on malformed input (no exception)', async () => {
   const { wallet, acct, session } = await setupAccount();
   session.__wallet = wallet;

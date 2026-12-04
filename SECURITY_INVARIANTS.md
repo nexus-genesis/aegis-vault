@@ -53,7 +53,10 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 
 - **载荷 schema（固定字段序，勿重排）**：`canonicalizeAssetIntent(session, intent)`（`packages/agent-sdk/src/keys.js`）输出 `type + sessionId + action/chain/asset + amount + recipient/contract/method + nonce + agentId + sessionIssuedAt + sessionExpiresAt`。`sessionId` 为 32 字节 hex——会话已链上注册时取 `session.sessionId`，否则由会话身份（agentId+issuedAt+expiresAt）确定性派生（同一 session token 恒映射同一 id）。
 - **签名原像（digest，v2 EIP-712）**：`hashIntentDigest(canonical, domain)`（`packages/chain-eth/src/canonical.js`）≡ Solidity `SmartAccount.hashIntent`（`contracts/solidity/src/SmartAccount.sol` 的 `_hashIntent`）。两者都按 **EIP-712 typed data** 计算：`domain = {name:"AegisVault", version:"2", chainId, verifyingContract}`，`structHash` 为固定 12 字段序的 `keccak256(abi.encode(INTENT_TYPEHASH, …))`，`digest = keccak256("\x19\x01" || domainSeparator || structHash)`。domain 把签名绑定到单一链 + 单一 Smart Account（H-2：跨链/跨账户重放不可行）。`hashIntentDigest` 对缺失 amount/nonce/sessionId 或缺失 domain **fail-closed 抛错**（命名原因），且**不提供无域分离的 v1 回退**。
-- **签名格式**：`signIntentDigest` / `verifyIntentDigest`（`packages/chain-eth/src/canonical.js`）为**纯 secp256k1 `(r||s||v)` over digest**（`\x19\x01` 已含在 digest 内，无额外 EIP-191 前缀）、低 S（EIP-2，拒绝可塑性），与合约 `_recover` 逐位一致；agent 链上身份 = PQC 根密钥确定性派生的 EVM 地址（`deriveEthWalletFromPQC`），链上 `ecrecover` 验签。
+- **签名格式**：`signIntentDigest` / `verifyIntentDigest`（`packages/chain-eth/src/canonical.js`）为**纯 secp256k1 `(r||s||v)` over digest**（`\x19\x01` 已含在 digest 内，无额外 EIP-191 前缀）、低 S（EIP-2，拒绝可塑性），与合约 `_recover` 逐位一致。
+- **链上身份边界（不得误读为"PQC 派生即链上认证"）**：链上验证的只是"签名恢复出的地址 == `registerSession` 时 owner 登记的 `agentEvmAddress`"。合约对 `agentEvmAddress` **仅做非零检查**（`SmartAccount.sol` 的 `registerSession`），**不校验**该地址是否由 PQC 根密钥派生。`deriveEthWalletFromPQC` 把 PQC 根映射到 EVM 地址是**链下约定**，不是链上可验证事实；真正的链上授权来自 owner 主动登记该地址。链上目前只做 secp256k1 `ecrecover`，**不做 PQC 验签**（可插拔验签器升级路径见 §4.3）。
+- **JS 侧会话方案分派（PHASE 2/3）**：`registerSession` 记录 `signatureScheme`。显式 `ml-dsa-44` → 走 PQC 验签；显式 `ecdsa-secp256k1` → 走 EVM 摘要验签；两者凭据都提供且**未显式指定**方案时，为兼容 v1 仍以 EVM 地址优先（D3 过渡期）并返回 warning，此时 Dilithium 不参与该会话的验签。未知方案一律 fail-closed 拒绝注册与执行。
+- **命名口径**：代码中的 `Dilithium2` 与方案 id `ml-dsa-44` 指**同一** FIPS 204 参数集（pk 1312B / sk 2560B / sig 2420B）；前者是历史命名，后者是标准名。任何"两者是不同算法"的表述均为错误。
 - **跨语言 golden vector 对照**：同一固定 fixture（私钥 `0x11…11`、`sessionId=0xab…ab`、amount=100、nonce=1 等）+ 固定 domain（chainId=8453、verifyingContract=`0x1111…1111`）在 JS（`packages/chain-eth/test/canonical.test.js` 的 `GOLDEN_STRUCT_HASH`/`GOLDEN_DOMAIN_SEPARATOR`/`GOLDEN_DIGEST`/`GOLDEN_SIG`）与 Solidity（`contracts/solidity/test/SmartAccount.t.sol` 同名常量）两侧各钉一份——structHash、domainSeparator、digest 与 65 字节签名两端一致（已测：`test_golden_hashIntent_matches_js_digest` / `test_golden_signature_executes` / `test_golden_sig_recovers_to_golden_addr`）。
 
 ### INV-001 — Long-term Key Isolation
@@ -343,6 +346,21 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 ### 4.2 发布后 registry smoke（v0.5.0 起）
 
 `scripts/release-smoke.mjs` + GitHub Actions `npm-publish.yml` 的 `registry-smoke` job：从 npm registry 全新安装 **本次 tag 固定版本**（由 publish job 同款 package.json 读出，非 `latest`）的全部 6 包，端到端验证 agent-sdk 身份/签名/verifier、chain-eth Smart Account 执行流（INV-005/006/007 矩阵）、chain-sol 签名往返、chain-adapters 多链地址派生、agent-mcp 可加载。
+
+### 4.3 可插拔验签器升级路径（PHASE 4）
+
+签名的可升级性是 INV-002/INV-007 的长期前提：`IIntentVerifier` 把"intent 摘要 → 认证签名"抽成接口 `verify(bytes32 digest, bytes signature) view returns (bool)`，会话的 `signatureScheme` 决定用哪个实现。当前状态：
+
+- `EcdsaIntentVerifier` 是参考实现，**逐字节镜像** `SmartAccount._recover`：65 字节 `(r‖s‖v)`、`v ∈ {27,28}`、EIP-2 low-S 上限；因此 SmartAccount 接受的签名它接受，反之亦然（`IntentVerifier.t.sol` 用 `SmartAccount.t.sol` 同一组 golden 向量固定）。
+- SmartAccount 合约**尚未**接上该接口（无代理、无 setter）：切换验签器 = 一次**新部署**，不是原地升级。本阶段只提供接口、参考实现与行为等价证明，不改动 `SmartAccount.sol` 的存储/ABI。
+- 未来 ML-DSA-44（FIPS 204）链上验签器可在**不改 intent schema、不改策略引擎**的前提下接入；在此之前链上仍是 secp256k1，PQC 验签只在链下（JS）执行——这一点在 §3 的"链上只认 EVM 地址"事实下必须显式声明，不得表述为"链上已做 PQC 验签"。
+- 所有验签器 MUST fail closed：畸形长度、非法 `v`、high-S、未知方案一律返回 `false`，不 revert，保证调用方的 `InvalidSignature` 路径确定。
+
+| 证据 | 测试 |
+|------|------|
+| 与 `SmartAccount._recover` 行为等价（golden 向量） | `contracts/solidity/test/IntentVerifier.t.sol` |
+| 错误签名者 / 篡改摘要 / high-S / 非法长度 / 非法 `v` / 零地址构造 → 拒绝 | `contracts/solidity/test/IntentVerifier.t.sol` |
+| 方案注册表与链下分派（`ecdsa-secp256k1` / `ml-dsa-44`） | `packages/chain-adapters/test/signature-schemes.test.js` |
 
 ---
 

@@ -6,7 +6,8 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./registry": "./src/registry.js"
+    "./registry": "./src/registry.js",
+    "./signature-schemes": "./src/signature-schemes.js"
   },
   "files": [
     "src",
@@ -35,8 +36,12 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
+    "@noble/hashes": "^1.4.0",
     "aegis-vault": "^0.7.0",
     "aegis-chain-eth": "^0.7.0",
     "aegis-chain-sol": "^0.4.0"
+  },
+  "devDependencies": {
+    "@noble/post-quantum": "^0.6.1"
   }
 }

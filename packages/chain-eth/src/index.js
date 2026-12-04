@@ -23,7 +23,10 @@ import {
   SmartAccount,
   SELF_ESCALATION_ACTIONS,
   ALLOWANCE_SURFACE_ACTIONS,
-  DEFAULT_DAY_WINDOW_MS
+  DEFAULT_DAY_WINDOW_MS,
+  SIGNATURE_SCHEME_ECDSA,
+  SIGNATURE_SCHEME_ML_DSA_44,
+  defaultSignatureScheme
 } from './smart-account.js';
 import {
   hashIntentDigest,
@@ -66,6 +69,9 @@ export {
   SELF_ESCALATION_ACTIONS,
   ALLOWANCE_SURFACE_ACTIONS,
   DEFAULT_DAY_WINDOW_MS,
+  SIGNATURE_SCHEME_ECDSA,
+  SIGNATURE_SCHEME_ML_DSA_44,
+  defaultSignatureScheme,
   hashIntentDigest,
   hashIntentStruct,
   domainSeparator,

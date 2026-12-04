@@ -8,6 +8,8 @@ import {
   hash,
   randomBytes,
   getPQCInfo,
+  PQC_SCHEME_ID,
+  PQC_SCHEME_VERSION,
   encryptPrivateKey,
   decryptPrivateKey,
   verifyPassword,
@@ -52,6 +54,14 @@ test('hash and randomBytes are non-trivial', () => {
 test('getPQCInfo reports FIPS 204', () => {
   assert.equal(getPQCInfo().algorithm, 'Dilithium2');
   assert.equal(getPQCInfo().nistStandard, 'FIPS 204');
+});
+
+test('getPQCInfo carries the ml-dsa-44 scheme identity', () => {
+  const info = getPQCInfo();
+  assert.equal(info.schemeId, 'ml-dsa-44');
+  assert.equal(info.schemeVersion, 1);
+  assert.equal(PQC_SCHEME_ID, 'ml-dsa-44');
+  assert.equal(PQC_SCHEME_VERSION, 1);
 });
 
 // ─── Encryption ─────────────────────────────────────────────────────────
