@@ -105,12 +105,14 @@ export function verifyWithScheme(id, input) {
 }
 
 /**
- * Infer the default scheme from the credential supplied at registration.
- * Backward compatible with v1: an EVM address wins when both are present.
+ * Infer the default scheme from a SINGLE credential supplied at registration.
+ * Returns null when both credentials are present — that case is ambiguous and
+ * the caller must pass an explicit `signatureScheme`.
  * @param {{agentPublicKey?: string|Buffer, agentEvmAddress?: string}} [creds]
  * @returns {string|null}
  */
 export function defaultSignatureSchemeForCredential({ agentPublicKey, agentEvmAddress } = {}) {
+  if (agentEvmAddress && agentPublicKey) return null;
   if (agentEvmAddress) return ECDSA_SECP256K1.id;
   if (agentPublicKey) return ML_DSA_44.id;
   return null;

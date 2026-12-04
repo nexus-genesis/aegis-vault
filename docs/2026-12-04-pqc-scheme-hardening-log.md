@@ -62,8 +62,8 @@
     `defaultSignatureSchemeForCredential`。
 - `packages/chain-eth/src/smart-account.js`
   - `registerSession`：未知方案拒绝；显式方案必须与提供的凭据匹配；
-  - 双凭据且未显式指定：保持 v1 的 EVM 优先，但在成功结果中返回 `warning`
-    （D3 过渡策略，不硬切）；
+  - 双凭据必须显式指定 `signatureScheme`，否则拒绝注册（D3 强制化，消除 EVM
+    静默优先）；单凭据仍按凭据推断；
   - `executeFromAgent`：改为按会话记录的 `signatureScheme` 分派，未知方案 fail-closed。
 - 导出：`packages/chain-adapters/src/index.js`、`package.json` 的 `exports` 新增
   `./signature-schemes`；`packages/chain-eth/src/index.js` 导出方案常量与默认推断函数。
@@ -131,8 +131,8 @@
 
 - **v1 地址不变**：golden 快照已固定且测试通过；v2 走独立域分离路径。
 - **信封兼容**：v1 与旧 v2 信封仍可解密；新信封才带方案字段。
-- **D3 过渡期**：双凭据未显式指定方案时仍以 EVM 优先并告警；下个版本可考虑强制显式方案
-  （属于行为变更，需按 breaking 管理）。
+- **D3 已强制化**：双凭据未显式指定方案时直接拒绝注册；单凭据按凭据推断
+  （行为变更，`registerSession` 调用方需补 `signatureScheme`）。
 - **链上边界**：`IIntentVerifier` 尚未接入 `SmartAccount`；链上仍只做 secp256k1，
   PQC 验签仅在链下执行。
 - **未做**：链上 ML-DSA-44 验签器、代理/原地升级、Phase 6 之外的其他包版本变更。
@@ -149,7 +149,7 @@ npm install          # 恢复依赖与 lockfile 状态
 
 ## 7. 后续建议
 
-1. 在下一个 major/minor 周期把"显式 `signatureScheme` 必填"落为强制项；
+1. ✅ 已完成：双凭据场景下显式 `signatureScheme` 已强制必填；
 2. 评估链上 ML-DSA-44 验签器的 gas 与合约大小，确定是否采用新部署 + 验签器注册表；
 3. 发布前执行 `release-check-deps` 与 `release-preflight`，并按 6 包 lockstep 顺序发布；
-4. 将本次 v1 golden 地址纳入发布 smoke，防止未来派生逻辑回归。
+4. ✅ 已完成：v1 golden 地址已纳入 `scripts/release-smoke.mjs`，防止派生逻辑回归。

@@ -88,13 +88,14 @@ export const SIGNATURE_SCHEME_ECDSA = 'ecdsa-secp256k1';
 export const SIGNATURE_SCHEME_ML_DSA_44 = 'ml-dsa-44';
 
 /**
- * Infer the default signature scheme from the credential the owner supplied.
- * Kept backward compatible: when both are present the EVM address wins (v1
- * precedence). Callers that need the other scheme must pass `signatureScheme`.
+ * Infer the default signature scheme from a SINGLE supplied credential.
+ * Returns null when both credentials are present (ambiguous — the caller must
+ * pass `signatureScheme` explicitly) and when neither is present.
  * @param {{agentPublicKey?: string|Buffer, agentEvmAddress?: string}} [creds]
  * @returns {string|null}
  */
 export function defaultSignatureScheme({ agentPublicKey, agentEvmAddress } = {}) {
+  if (agentEvmAddress && agentPublicKey) return null;
   if (agentEvmAddress) return SIGNATURE_SCHEME_ECDSA;
   if (agentPublicKey) return SIGNATURE_SCHEME_ML_DSA_44;
   return null;
@@ -106,10 +107,10 @@ const KNOWN_SESSION_SCHEMES = new Set([SIGNATURE_SCHEME_ECDSA, SIGNATURE_SCHEME_
  * Resolve the scheme a new session should record and validate it against the
  * credential actually supplied.
  *
- * D3 (transitional): an explicit scheme must match a supplied credential;
- * omitting it keeps v1 EVM precedence but emits a warning so dual-credential
- * callers migrate. A later version can make the explicit scheme mandatory.
- * @returns {{ok: true, scheme: string, warning?: string} | {ok: false, reason: string}}
+ * D3 (enforced): an explicit scheme must match a supplied credential, and is
+ * REQUIRED when both credentials are supplied — there is no safe implicit
+ * default for the ambiguous case. A single credential is still inferred.
+ * @returns {{ok: true, scheme: string} | {ok: false, reason: string}}
  */
 function resolveSignatureScheme({ agentPublicKey, agentEvmAddress, signatureScheme }) {
   if (signatureScheme !== undefined && signatureScheme !== null) {
@@ -126,9 +127,8 @@ function resolveSignatureScheme({ agentPublicKey, agentEvmAddress, signatureSche
   }
   if (agentPublicKey && agentEvmAddress) {
     return {
-      ok: true,
-      scheme: SIGNATURE_SCHEME_ECDSA,
-      warning: 'both agentPublicKey and agentEvmAddress supplied without signatureScheme; defaulting to ecdsa-secp256k1 (EVM precedence) — pass signatureScheme explicitly',
+      ok: false,
+      reason: 'registerSession: both agentPublicKey and agentEvmAddress supplied; signatureScheme is required to resolve the ambiguity (ecdsa-secp256k1 | ml-dsa-44)',
     };
   }
   return { ok: true, scheme: defaultSignatureScheme({ agentPublicKey, agentEvmAddress }) };
@@ -439,7 +439,8 @@ export class SmartAccount {
    * @param {string} [opts.agentEvmAddress] - agent's EVM address used to
    *   verify canonical digest signatures (Solidity parity path)
    * @param {string} [opts.signatureScheme] - explicit session signature scheme
-   *   (`ecdsa-secp256k1` | `ml-dsa-44`); defaults from the supplied credential
+   *   (`ecdsa-secp256k1` | `ml-dsa-44`). REQUIRED when both agent credentials
+   *   are supplied; inferred when exactly one is supplied.
    * @param {string|number} opts.issuedAt - ms epoch
    * @param {string|number} opts.expiresAt - ms epoch (mandatory)
    * @param {object} [opts.whitelist] - { allowedChains?, allowedAssets?,

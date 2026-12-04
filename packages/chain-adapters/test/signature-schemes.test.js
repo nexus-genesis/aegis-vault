@@ -29,12 +29,13 @@ test('getSignatureScheme fails closed on an unknown scheme', () => {
   assert.throws(() => verifyWithScheme('not-a-scheme', {}), /UnknownSignatureScheme/);
 });
 
-test('defaultSignatureSchemeForCredential keeps EVM precedence (transitional)', () => {
+test('defaultSignatureSchemeForCredential infers a single credential, rejects ambiguity', () => {
   assert.equal(defaultSignatureSchemeForCredential({ agentEvmAddress: '0xabc' }), 'ecdsa-secp256k1');
   assert.equal(defaultSignatureSchemeForCredential({ agentPublicKey: Buffer.from('aa', 'hex') }), 'ml-dsa-44');
   assert.equal(
     defaultSignatureSchemeForCredential({ agentEvmAddress: '0xabc', agentPublicKey: Buffer.from('aa', 'hex') }),
-    'ecdsa-secp256k1'
+    null,
+    'dual credentials have no safe implicit default'
   );
   assert.equal(defaultSignatureSchemeForCredential({}), null);
 });

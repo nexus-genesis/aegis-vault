@@ -63,10 +63,10 @@ on-chain `SmartAccount` does **not** verify that binding:
   (secp256k1). A PQC key alone is not an on-chain credential.
 
 `Dilithium2` (historical name) and `ml-dsa-44` (FIPS 204 scheme id) are the same
-parameter set (pk 1312B / sk 2560B / sig 2420B). On the JS side a session now
-records `signatureScheme` (`ecdsa-secp256k1` | `ml-dsa-44`); when both a PQC key
-and an EVM address are supplied without an explicit scheme, v1 EVM precedence is
-kept for compatibility and a warning is returned.
+parameter set (pk 1312B / sk 2560B / sig 2420B). On the JS side a session records
+`signatureScheme` (`ecdsa-secp256k1` | `ml-dsa-44`). A single credential is
+inferred; supplying both a PQC key and an EVM address now **requires** an
+explicit `signatureScheme` — ambiguous registrations are rejected (D3 enforced).
 
 ## License
 

@@ -718,7 +718,7 @@ test('registerSession records ecdsa-secp256k1 when an EVM address is supplied', 
   assert.equal(acct.getSession('evm-1').signatureScheme, 'ecdsa-secp256k1');
 });
 
-test('registerSession keeps EVM precedence for a dual-credential session (transitional D3)', async () => {
+test('registerSession rejects a dual-credential session without an explicit scheme (D3 enforced)', async () => {
   const { wallet, acct, session } = await setupAccount();
   const evmAddress = addressForPrivateKey('0x' + '22'.repeat(32));
   const r = acct.registerSession({
@@ -732,9 +732,24 @@ test('registerSession keeps EVM precedence for a dual-credential session (transi
     maxPerTx: '100',
     maxDaily: '500',
   });
-  assert.equal(r.ok, true, r.reason);
-  assert.equal(acct.getSession('dual').signatureScheme, 'ecdsa-secp256k1');
-  assert.match(String(r.warning), /EVM precedence/);
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /signatureScheme is required/);
+  assert.equal(acct.getSession('dual'), null);
+
+  const explicit = acct.registerSession({
+    by: OWNER,
+    sessionId: 'dual-ecdsa',
+    agentId: 'agent-dual',
+    agentPublicKey: wallet.publicKey,
+    agentEvmAddress: evmAddress,
+    signatureScheme: 'ecdsa-secp256k1',
+    issuedAt: session.issuedAt,
+    expiresAt: session.expiresAt,
+    maxPerTx: '100',
+    maxDaily: '500',
+  });
+  assert.equal(explicit.ok, true, explicit.reason);
+  assert.equal(acct.getSession('dual-ecdsa').signatureScheme, 'ecdsa-secp256k1');
 });
 
 test('registerSession honours an explicit signatureScheme', async () => {
