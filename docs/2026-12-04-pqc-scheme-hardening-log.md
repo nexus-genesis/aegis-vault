@@ -150,6 +150,6 @@ npm install          # 恢复依赖与 lockfile 状态
 ## 7. 后续建议
 
 1. ✅ 已完成：双凭据场景下显式 `signatureScheme` 已强制必填；
-2. 评估链上 ML-DSA-44 验签器的 gas 与合约大小，确定是否采用新部署 + 验签器注册表；
+2. ✅ 已完成评估：见 `docs/ONCHAIN-MLDSA44-VERIFIER-EVALUATION.md`；结论为暂不链上部署，等待 precompile 或原型实测达到门槛；
 3. 发布前执行 `release-check-deps` 与 `release-preflight`，并按 6 包 lockstep 顺序发布；
 4. ✅ 已完成：v1 golden 地址已纳入 `scripts/release-smoke.mjs`，防止派生逻辑回归。
