@@ -99,7 +99,7 @@
 
 | 包 | 旧版本 | 新版本 |
 |---|---|---|
-| `aegis-vault` | 0.7.0 | 0.8.0 |
+| `aegis-vault`（`packages/agent-keys`；根聚合包为 private 0.1.0，不发布） | 0.7.0 | 0.8.0 |
 | `aegis-agent-sdk` | 0.5.0 | 0.6.0 |
 | `aegis-chain-eth` | 0.7.0 | 0.8.0 |
 | `aegis-chain-sol` | 0.4.2 | 0.5.2 |
