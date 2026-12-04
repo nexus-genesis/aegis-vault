@@ -10,7 +10,8 @@
  *   2. agent-sdk      : createAgentIdentity → signAgentAsset → verifyAgentAssetSignature
  *   3. chain-eth      : createSmartAccount → executeFromAgent (INV-005/006/007 matrix)
  *   4. chain-sol      : deriveSolWalletFromPQC → signMessage → verifyMessage round-trip
- *   5. chain-adapters : deriveAgentFingerprint / deriveChainAddresses produce stable output
+ *   5. chain-adapters : deriveAgentFingerprint / deriveChainAddresses produce stable output,
+ *                       and the v1 golden vector (seed 0x11*32) is byte-identical
  *   6. agent-mcp      : module loads (stdio MCP server, no named exports)
  *
  * Usage:
@@ -193,7 +194,33 @@ try {
   assert.ok(addr && (addr.eth || addr.sol), 'deriveChainAddresses must derive at least one chain address');
   const stable = adapters.deriveAgentFingerprint(issuer.publicKey);
   assert.equal(stable, fp, 'fingerprint must be deterministic');
-  console.log(`[4] chain-adapters: deriveAgentFingerprint + deriveChainAddresses OK (${addr.nexus})`);
+
+  // v1 golden vector: a fixed ML-DSA-44 keygen seed must always yield the same
+  // nexus/eth/sol addresses. This locks the published derivation output so a
+  // future refactor cannot silently move existing agent addresses.
+  const GOLDEN_SEED = new Uint8Array(32).fill(0x11);
+  const GOLDEN_ADDR = {
+    nexus: 'ng11pC4AA2hskEcBu6odtVz5i1EFW1erg4g7bEFJfKvP4BA7DwWTp',
+    eth: '0x2A823EB225c18f99A61EF77aDcd9B4763f9B55fC',
+    sol: 'HGdSLN1pKAc97yKHCsLS6ZgQA9x4FPRcJDR66qJHs1n2',
+  };
+  let mlDsa;
+  try {
+    ({ ml_dsa44: mlDsa } = await load('@noble/post-quantum/ml-dsa.js'));
+  } catch {
+    // Not hoisted by the published packages → install the same major the
+    // published agent-keys depends on, purely for deterministic keygen.
+    sh('npm', ['install', '--no-audit', '--no-fund', '--no-save', '@noble/post-quantum@^0.6.1'], dir);
+    ({ ml_dsa44: mlDsa } = await load('@noble/post-quantum/ml-dsa.js'));
+  }
+  const goldenKp = mlDsa.keygen(GOLDEN_SEED);
+  const golden = adapters.deriveChainAddresses(
+    Buffer.from(goldenKp.publicKey),
+    Buffer.from(goldenKp.secretKey)
+  );
+  assert.deepEqual(golden, GOLDEN_ADDR, 'v1 golden chain addresses drifted');
+  console.log('[4] chain-adapters: deriveAgentFingerprint + deriveChainAddresses OK');
+  console.log(`[4b] chain-adapters: v1 golden vector OK (nexus=${golden.nexus.slice(0, 8)}…, eth=${golden.eth.slice(0, 10)}…, sol=${golden.sol.slice(0, 6)}…)`);
 
   // ─── 5. agent-mcp: module loads without error ──────────────────────────
   const mcpKeys = Object.keys(mcp);
