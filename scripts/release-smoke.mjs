@@ -108,9 +108,12 @@ try {
     ttl: 60 * 60 * 1000,
   });
 
+  // v2.1 whitelists are address-typed: recipients/contracts must be real
+  // 20-byte 0x addresses, not placeholders.
+  const RECIPIENT = '0x00000000000000000000000000000000000000b0';
   const intent = {
     action: 'transfer', chain: 'ethereum', asset: 'USDC', amount: '25',
-    recipient: '0xSmoke', contract: '0x00000000000000000000000000000000000000c0', method: 'transfer', nonce: '1',
+    recipient: RECIPIENT, contract: '0x00000000000000000000000000000000000000c0', method: 'transfer', nonce: '1',
   };
   const sig = await sdk.signAgentAsset({ wallet, session, issuerPublicKey: issuer.publicKey, intent });
   assert.ok(typeof sig === 'string' && sig.length > 0, 'signAgentAsset must return a signature');
@@ -134,7 +137,7 @@ try {
     agentPublicKey: identity.publicKeyHex,
     issuedAt: session.issuedAt,
     expiresAt: session.expiresAt,
-    whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000c0'], allowedMethods: ['transfer'], allowedRecipients: ['0xSmoke'] },
+    whitelist: { allowedChains: ['ethereum'], allowedAssets: ['USDC'], allowedContracts: ['0x00000000000000000000000000000000000000c0'], allowedMethods: ['transfer'], allowedRecipients: [RECIPIENT] },
     maxPerTx: '100',
     maxDaily: '500',
   });
@@ -171,7 +174,12 @@ try {
   const paused = await acct.executeFromAgent({ payload: canonical, signature: sig, claimedAmount: '25', sessionId: 'smoke-s1', nonce: 4 });
   assert.equal(paused.ok, false, 'paused account must reject executions');
   assert.equal(acct.resume({ by: '0xEmergency' }).ok, false, 'emergency cannot resume');
-  assert.equal(acct.resume({ by: '0xOwner' }).ok, true, 'owner can resume');
+  // v2.1 lifts the brake only after RECOVERY_COOLDOWN (1h), so move the clock.
+  assert.equal(
+    acct.resume({ by: '0xOwner', now: Date.now() + 60 * 60 * 1000 + 1000 }).ok,
+    true,
+    'owner can resume after the recovery cooldown'
+  );
   console.log('[2] chain-eth: Smart Account executeFromAgent + INV-005/006/007 OK');
 
   // ─── 3. chain-sol: key derivation + sign/verify round-trip ─────────────
