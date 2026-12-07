@@ -4,10 +4,15 @@
 
 现状（2026-12 实测，勿凭印象）：
 
-- **发布已完成**：`aegis-vault@0.7.0` 已通过 CI OIDC 发布并带 provenance；`guardrail-x402/ap2`、`erc8004`、`cli`、`mcp` 已有 `0.1.0`。
-- **仍在旧版**：`agent-sdk`(0.4.0)、`chain-eth`(0.4.0)、`chain-sol`(0.3.2)、`chain-adapters`(0.3.2) 与仓库版本不一致。
+- **发布已完成（v0.8.0 轮次）**：12 个包均已在 npm，`latest` 与仓库一致：
+  `aegis-vault@0.8.0`、`aegis-chain-eth@0.8.0`、`aegis-agent-sdk@0.6.0`、
+  `aegis-chain-sol@0.5.2`、`aegis-chain-adapters@0.5.2`、`aegis-agent-mcp@0.6.0`、
+  `guardrail-x402/ap2@0.2.0`、`guardrail-mandate@0.1.0`、`erc8004@0.2.0`、
+  `vault-cli@0.2.0`、`vault-mcp@0.2.0`。
 - **元数据**：`description` 全包已有；`repository` 已补齐；各包 `LICENSE` 已补齐。
-- **`exports`**：新包（mandate）已带；已发布包仍缺的**不要盲目补** —— 给已发布包加 `exports` 会禁掉现有深层导入，属破坏性变更，放到下一次 minor 一起做。
+- **`exports`**：7 个包已有；仍缺的 5 个是 `aegis-agent-mcp`、`aegis-guardrail-x402`、
+  `aegis-guardrail-ap2`、`aegis-vault-cli`、`aegis-vault-mcp`。**不要盲目补** —— 给已发布包加
+  `exports` 会禁掉现有深层导入，属破坏性变更，放到下一次 minor（0.9.0）一起做。
 
 ## 0. 前置检查
 
@@ -37,13 +42,13 @@ npm view aegis-guardrail-mandate version    # 404 = 名字可用；有版本 = �
 aegis-chain-eth  →  aegis-guardrail-ap2  →  aegis-guardrail-mandate
 ```
 
-- `aegis-chain-eth` 依赖已发布的 `aegis-vault@^0.7.0`、`aegis-agent-sdk@^0.5.0` —— 发布前先 `npm view` 确认这两个版本真的在。
-- `aegis-guardrail-mandate` 依赖 `aegis-chain-eth@^0.5.0`：先发 chain-eth，再发 mandate。
+- `aegis-chain-eth` 依赖已发布的 `aegis-vault@^0.8.0`、`aegis-agent-sdk@^0.6.0` —— 发布前先 `npm view` 确认这两个版本真的在。
+- `aegis-guardrail-mandate` 依赖 `aegis-chain-eth@^0.8.0`：先发 chain-eth，再发 mandate。
 - `aegis-guardrail-ap2` 只依赖 `ethers`，可与 chain-eth 并行，但放在中间发最省心。
 
 ## 3. 版本策略
 
-- 保持 `0.x`，**三个包独立版本**，不追求对齐。
+- 保持 `0.x`，**各包独立版本**，不追求对齐。
 - 依赖用 `^`，但发布时确认范围能解析到刚发的版本。
 - 预发用 `--tag next`，验证通过再 `npm dist-tag add <pkg>@<ver> latest`。
 - **不要**为了"占名字"发 `0.0.1` 空包——后续所有下载量都会被这个包吃掉。
@@ -68,7 +73,7 @@ npm ls --workspaces --depth=0
 **推荐：CI + provenance**（可验证"这个包确实由这个仓库的这次提交构建"）。
 
 ```yaml
-# .github/workflows/publish.yml 关键片段
+# .github/workflows/npm-publish.yml 关键片段（实际按依赖顺序发布 12 个包）
 permissions:
   contents: read
   id-token: write
@@ -77,15 +82,7 @@ steps:
   - run: npm publish --workspace packages/chain-eth --access public --provenance
 ```
 
-**手动发布**（先做一次，确认可行）：
-
-```bash
-npm publish --workspace packages/chain-eth --access public --otp=<6位>
-npm publish --workspace packages/guardrail-ap2 --access public --otp=<6位>
-npm publish --workspace packages/guardrail-mandate --access public --otp=<6位>
-```
-
-注意：`--workspace` 发布时 npm 会读取该包的 `package.json`；若报 `private`，检查是否漏删或 `publishConfig` 写错。
+**不要手动 `npm publish`。** 本账号 2FA 策略会拒绝带 token 的发布（403），且手动发布没有 provenance。失败续发一律重推**指向同一提交**的 tag（见 [RELEASE-RUNBOOK.md](./RELEASE-RUNBOOK.md) §3/§6）。
 
 ## 6. 发布后验证（必做，别跳）
 
@@ -105,7 +102,7 @@ node --input-type=module -e "import('aegis-guardrail-mandate').then(m=>console.l
 
 | 情况 | 处理 |
 |---|---|
-| 发错版本 | 24h 内可 `npm unpublish <pkg>@<ver>`；超过 72h 只能 `npm deprecate` |
+| 发错版本 | 72h 内可 `npm unpublish <pkg>@<ver>`；超过 72h 只能 `npm deprecate` |
 | 依赖范围写错 | 立即发补丁版，同时 `deprecate` 坏版本 |
 | 包名被占 | 改用 scope，**不要**改包名后不发（会让你在两个名字间摇摆） |
 
@@ -113,14 +110,19 @@ node --input-type=module -e "import('aegis-guardrail-mandate').then(m=>console.l
 
 1. 根 `README.md` 与 `llms.txt` 加上 `npm i` 一行
 2. 每个包 README 顶部加安装命令和 quickstart 链接
-3. 打 git tag：`git tag chain-eth-v0.5.1 && git push --tags`
+3. 打 git tag：`git tag vX.Y.Z && git push origin vX.Y.Z`（发布后**不要移动**已推送的 tag）
 
 ---
 
-## 阻塞项（2026-12 实测）
+## 已完成（2026-12，v0.8.0 轮次）
 
-1. **Trusted Publisher 未配齐** —— 目前只有 `aegis-vault` 配好；其余 10 个包发布会 404 `package not found`（OIDC exchange 失败）。这是唯一挡在"能发"前面的项。
-2. **版本断层** —— `agent-sdk`/`chain-eth`/`chain-sol`/`chain-adapters` 仓库版本领先 npm 一个版本；`chain-eth@0.5.0` 依赖 `agent-sdk@^0.5.0`，后者未发 → 安装会 404。必须按依赖顺序先发。
-3. **`guardrail-mandate` 首次发布** —— 已接入 publish 循环与 release-bump SCAN，但需要先合并 PR 并在 npm 上占好名字。
-4. **`aegis-chain-eth` 的 `files` 包含 `test`** —— 确认是否只想要 `test/helpers`（当前是有意暴露测试辅助）。
-5. **审计** —— 结算腿改了 `SmartAccount.sol`（+76/−4），属于必须覆盖的审计范围；这是外部依赖的硬阻断，不是发布阻断。
+1. **Trusted Publisher 已配齐** —— 12 个包均已配置并成功发布（OIDC + provenance）。
+2. **版本断层已消除** —— 12 个包均为 0.8.0 轮次版本，`latest` 与仓库一致（见开头"现状"）。
+3. **`guardrail-mandate` 已首发** —— `0.1.0` 已发布。
+
+## 仍待处理
+
+1. **`exports` 补齐** —— 5 个包仍缺（`aegis-agent-mcp`、`aegis-guardrail-x402`、`aegis-guardrail-ap2`、`aegis-vault-cli`、`aegis-vault-mcp`），放到下一个 minor（0.9.0），避免破坏深层导入。
+2. **`aegis-chain-eth` 的 `files` 包含 `test`** —— 确认是否只保留 `test/helpers`（当前是有意暴露测试辅助）。
+3. **审计** —— 结算腿改动 `SmartAccount.sol` 属必审范围；外部依赖，不阻塞发布。
+4. **tag 不可移动** —— 发布后的 tag 不得指向新提交；修 CI 用新 patch 版本（见 [RELEASE-RUNBOOK.md](./RELEASE-RUNBOOK.md) §3）。
