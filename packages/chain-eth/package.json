@@ -16,7 +16,7 @@
   },
   "files": [
     "src",
-    "test",
+    "test/helpers",
     "README.md"
   ],
   "scripts": {
