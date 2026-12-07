@@ -43,24 +43,26 @@ npm run test:release-packages                     # 全量包测试
 
 ---
 
-## 2. 本轮要发的包（**顺序即依赖顺序，不可乱**）
+## 2. 最近一轮（v0.8.0）的版本与顺序（**已全部发布**）
 
-| # | 包 | npm 现值 | 将发 | 依赖约束 |
+下表是本轮的实际结果，用于核对。**下一轮发布前**，把「本轮发布」列替换为各包 `package.json` 的真实版本，并重置状态列。
+
+| # | 包 | 本轮发布 | 状态 | 依赖约束 |
 |---|---|---|---|---|
-| 1 | `aegis-vault` | 0.7.0 | 已发，跳过 | — |
-| 2 | `aegis-chain-eth` | 0.4.0 | **0.7.0** | 其余包都依赖它，必须第一个发 |
-| 3 | `aegis-agent-sdk` | 0.4.0 | 0.5.0 | → chain-eth ^0.7.0 |
-| 4 | `aegis-chain-sol` | 0.3.2 | 0.4.2 | — |
-| 5 | `aegis-chain-adapters` | 0.3.2 | 0.4.2 | → chain-eth ^0.7.0 |
-| 6 | `aegis-agent-mcp` | 0.4.0 | 0.5.0 | → chain-eth ^0.7.0 |
-| 7 | `aegis-guardrail-x402` | 0.1.0 | 0.2.0 | — |
-| 8 | `aegis-guardrail-ap2` | 0.1.0 | 0.2.0 | — |
-| 9 | `aegis-guardrail-mandate` | 未发布 | 0.1.0 | → chain-eth ^0.7.0 |
-| 10 | `aegis-erc8004` | 0.1.0 | 0.2.0 | — |
-| 11 | `aegis-vault-cli` | 0.1.0 | 0.2.0 | — |
-| 12 | `aegis-vault-mcp` | 0.1.0 | 0.2.0 | — |
+| 1 | `aegis-vault` | 0.8.0 | 已发布 | — |
+| 2 | `aegis-chain-eth` | **0.8.0** | 已发布 | 其余包都依赖它，必须第一个发 |
+| 3 | `aegis-agent-sdk` | 0.6.0 | 已发布 | → chain-eth ^0.8.0 |
+| 4 | `aegis-chain-sol` | 0.5.2 | 已发布 | — |
+| 5 | `aegis-chain-adapters` | 0.5.2 | 已发布 | → chain-eth ^0.8.0 |
+| 6 | `aegis-agent-mcp` | 0.6.0 | 已发布 | → chain-eth ^0.8.0 |
+| 7 | `aegis-guardrail-x402` | 0.2.0 | 已发布 | — |
+| 8 | `aegis-guardrail-ap2` | 0.2.0 | 已发布 | — |
+| 9 | `aegis-guardrail-mandate` | 0.1.0 | 已发布（首个版本） | → chain-eth ^0.8.0 |
+| 10 | `aegis-erc8004` | 0.2.0 | 已发布 | — |
+| 11 | `aegis-vault-cli` | 0.2.0 | 已发布 | — |
+| 12 | `aegis-vault-mcp` | 0.2.0 | 已发布 | — |
 
-`chain-eth` 从 `0.5.0` 直接跳到 `0.7.0`（v2/v2.1 是破坏性变更），`0.6.0` 未发布、不占用。
+`chain-eth` 从 `0.4.0` 直接到 `0.8.0`：`0.5.0`–`0.7.0` 均未发布、不占用。除 v2/v2.1 合约破坏性变更外，0.8.0 还要求双凭据会话显式传 `signatureScheme`。
 `release:check-deps` 会按上表顺序核对：依赖指向未发布版本时直接 FAIL，阻止进入 publish。
 
 ---
@@ -85,8 +87,8 @@ npm run test:release-packages                     # 全量包测试
 ### 迁移步骤（按序）
 
 1. **重新部署合约**：`constructor(owner, emergencyKey, accountMaxDaily)`，用 v2 字节码。旧部署无法原地升级，也不要用旧字节码配新 client。
-2. **先发 `aegis-chain-eth@0.7.0`**，再发依赖它的包（见第 2 节顺序）。`release:check-deps` 会拦住顺序错误。
-3. **客户端切地址**：把配置里的 Smart Account 地址指向新部署；升级到对应包版本（`aegis-chain-eth ^0.7.0`）。
+2. **先发 `aegis-chain-eth@0.8.0`**，再发依赖它的包（见第 2 节顺序）。`release:check-deps` 会拦住顺序错误。
+3. **客户端切地址**：把配置里的 Smart Account 地址指向新部署；升级到对应包版本（`aegis-chain-eth ^0.8.0`）。
 4. **重新注册 session**：对新合约逐个 `registerSession`，重建白名单（地址形式）并 `enableSettlement` 绑定结算 token。
 5. **处理旧合约余额**：旧地址里若有资产，由 owner 先取出，再废弃旧地址；不要在旧地址上继续注册新 session。
 6. **验证**：在测试网跑一笔小额 `executeFromAgent`，确认结算收据生成、拒绝路径返回类型化错误。
@@ -106,8 +108,8 @@ npm run test:release-packages                     # 全量包测试
 ## 3. 触发
 
 ```bash
-git tag v0.7.1          # 名字只是触发标记，npm 版本以各包 package.json 为准
-git push origin v0.7.1
+git tag vX.Y.Z          # 名字只是触发标记，npm 版本以各包 package.json 为准
+git push origin vX.Y.Z
 ```
 
 两种触发方式的区别：
@@ -119,6 +121,8 @@ git push origin v0.7.1
 
 **不要在打 tag 前手动改版本号**——tag 跑不做 bump，改了就会发出去。
 
+**发布后不要移动已推送的 tag。** 重推指向**同一提交**的 tag 续发是允许的（已存在的版本会跳过）；把 tag 指向新提交再重推则不允许。v0.8.0 曾因 `registry-smoke` 脚本 bug 把 tag 从 `6e1459d` 移到 `8e0abff`，结果 12 个包的 provenance `gitHead` 仍是 `6e1459d`，tag 与发布来源不一致。CI 脚本有问题时，应修脚本后用**新版本号**（patch）发布，而不是移动已发布的 tag。
+
 ---
 
 ## 4. 运行时看什么
@@ -126,7 +130,7 @@ git push origin v0.7.1
 三个 job 串行：`preflight` → `publish` → `registry-smoke`。
 
 - **publish 的 job summary** 每包一行：`✅ 已发布` / `⏭️ 已存在，跳过`
-  （跳过是设计行为，允许中途失败后重推同一个 tag 续发）
+  （跳过是设计行为，允许中途失败后重推同一个 tag——必须仍指向同一提交——续发）
 - 失败时 summary 里会带 npm 原始输出 + OIDC 诊断，并自动开 issue（公开可读，不用登录）
 
 ---
@@ -152,7 +156,7 @@ node --input-type=module -e "
   }"
 ```
 
-`aegis-guardrail-mandate` 能 `import` 成功，就说明 `aegis-chain-eth@^0.7.0` 已可解析——这正是最容易被漏掉的那条依赖。
+`aegis-guardrail-mandate` 能 `import` 成功，就说明 `aegis-chain-eth@^0.8.0` 已可解析——这正是最容易被漏掉的那条依赖。
 
 最后跑一次 quickstart 路径 A（见 [QUICKSTART.md](../QUICKSTART.md)），确认陌生人视角可用。
 
