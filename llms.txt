@@ -19,6 +19,11 @@
 - **Multi-chain**: one PQC root identity → EVM (secp256k1) and Solana (ed25519) addresses
 
 ## Packages (npm)
+
+```bash
+npm i aegis-vault
+```
+
 - `aegis-vault` — security core (PQC, AES-256-GCM encryption, three-tier key derivation, custody, takeover)
 - `aegis-vault-cli` — CLI for the security core
 - `aegis-vault-mcp` — local MCP exposure of the core
