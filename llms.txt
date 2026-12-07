@@ -32,6 +32,10 @@ npm i aegis-vault
 - `aegis-chain-sol` — Solana adapter (derive ed25519 wallet from PQC root identity)
 - `aegis-chain-adapters` — one PQC root identity → addresses on every supported chain
 - `aegis-agent-mcp` — MCP server exposing the security & coordination tools
+- `aegis-guardrail-x402` — x402 payment guardrail middleware (policy-check and co-sign before money moves)
+- `aegis-guardrail-ap2` — AP2 mandate co-signing adapter (Checkout/Payment Mandate payloads)
+- `aegis-guardrail-mandate` — offline-verifiable Spend Mandate verifier
+- `aegis-erc8004` — ERC-8004 agent registration and KYA commitment binding
 
 ## Architecture
 - **Signatures**: CRYSTALS-Dilithium2 (NIST FIPS 204) via @noble/post-quantum
