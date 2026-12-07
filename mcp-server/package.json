@@ -4,6 +4,11 @@
   "description": "MCP Server for Aegis Vault — agent key custody & delegated authorization over MCP. Generate self-sovereign PQC identities, enforce tiered spend limits / takeover / session narrowing, coordinate tasks and governance via PQC-signed writes. Private keys never leave the caller.",
   "type": "module",
   "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./server": "./src/server.js",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "aegis-agent-mcp": "src/index.js",
     "aegis-keeper": "src/keeper-main.js"

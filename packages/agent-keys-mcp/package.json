@@ -6,6 +6,9 @@
   "bin": {
     "aegis-vault-mcp": "./src/server.js"
   },
+  "exports": {
+    "./package.json": "./package.json"
+  },
   "files": [
     "src"
   ],

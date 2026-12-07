@@ -4,6 +4,10 @@
   "description": "x402 guardrail middleware — policy-check and co-sign agent payment authorizations before money moves. Powered by aegis-vault tiered spend controls.",
   "type": "module",
   "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
   "files": [
     "src",
     "README.md"
