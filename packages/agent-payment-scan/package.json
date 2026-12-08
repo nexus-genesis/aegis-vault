@@ -1,0 +1,44 @@
+{
+  "name": "aegis-agent-payment-scan",
+  "version": "0.1.0",
+  "description": "Heuristic security scanner for agent payment code — x402, AP2, ERC-8004 and any EVM/Solana agent stack. Zero dependencies, SARIF output, GitHub Action ready.",
+  "type": "module",
+  "main": "src/scanner.js",
+  "exports": {
+    ".": "./src/scanner.js",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "aegis-agent-payment-scan": "./src/cli.js"
+  },
+  "files": [
+    "src",
+    "action.yml",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "aegis",
+    "agent",
+    "ai-agent",
+    "payments",
+    "x402",
+    "ap2",
+    "erc-8004",
+    "security",
+    "sarif",
+    "github-action",
+    "static-analysis"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nexus-genesis/aegis-vault.git",
+    "directory": "packages/agent-payment-scan"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

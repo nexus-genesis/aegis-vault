@@ -1,7 +1,7 @@
 {
   "name": "aegis-vault",
   "version": "0.1.0",
-  "description": "Aegis Vault — delegated authorization & key custody for AI agents: post-quantum root identity, tiered spend limits, human takeover, session narrowing. Complements EIP-8004 (identity) and x402 (payments).",
+  "description": "Aegis Vault \u2014 delegated authorization & key custody for AI agents: post-quantum root identity, tiered spend limits, human takeover, session narrowing. Complements EIP-8004 (identity) and x402 (payments).",
   "type": "module",
   "private": true,
   "workspaces": [
@@ -13,7 +13,8 @@
     "start": "npm run start --workspace mcp-server",
     "dev": "node --watch mcp-server/src/server.js",
     "test": "npm run test --workspaces --if-present",
-    "test:release-packages": "npm run test --workspace packages/agent-keys --workspace packages/agent-sdk --workspace packages/chain-eth --workspace packages/chain-sol --workspace packages/chain-adapters --workspace packages/guardrail-x402 --workspace packages/guardrail-ap2 --workspace packages/guardrail-mandate --workspace packages/registry-8004 --workspace mcp-server --workspace packages/agent-keys-cli --workspace packages/agent-keys-mcp --if-present",
+    "test:release-packages": "npm run test --workspace packages/agent-keys --workspace packages/agent-sdk --workspace packages/chain-eth --workspace packages/chain-sol --workspace packages/chain-adapters --workspace packages/guardrail-x402 --workspace packages/guardrail-ap2 --workspace packages/guardrail-mandate --workspace packages/registry-8004 --workspace mcp-server --workspace packages/agent-keys-cli --workspace packages/agent-keys-mcp --workspace packages/agent-payment-scan --if-present",
+    "scan:agent-payments": "node packages/agent-payment-scan/src/cli.js",
     "smoke:release": "node scripts/release-smoke.mjs",
     "sync:deny-list": "node scripts/sync-deny-list.mjs",
     "check:deny-list": "node scripts/sync-deny-list.mjs --check",

@@ -1,5 +1,9 @@
 # Grant 通道流水线（无壳路线 · 2026-09 调研口径）
 
+> **2026-12 校准**：提交前已按当前 `main` 更新证据数字（94 Foundry / 726 JS /
+> 12 个已发布 npm 包），并新增 `agent-payment-scan` 作为公共品交付。旧稿中的
+> 49/697/11 包数字不再使用。
+>
 > 原则：申请内容 100% 与仓库事实对齐；每个通道标注「核实点」——提交前
 > 必须在官方页面二次确认（条款变化快，宁可多查一次）。
 > 受益主体：个人/项目身份即可申请（ESP 明确 welcome；KYC 在受助 onboard
@@ -48,7 +52,7 @@ payments on Base.
 
 - *One-liner*: The non-custodial authorization guardrail for x402 agent
   payments on Base — tiered spend policy, signed authorization snapshots,
-  AP2 mandate co-signing, ERC-8004 KYA anchoring. MIT, 11 npm packages.
+  AP2 mandate co-signing, ERC-8004 KYA anchoring. MIT, 12 npm packages.
 - *What are you building?*
   Agents paying via x402 need spend policy + verifiable evidence. Our
   middleware evaluates every payment (tiered: auto-approve / revocable
@@ -56,20 +60,22 @@ payments on Base.
   snapshot on ALLOW, co-signs it into AP2 mandate payloads, and anchors
   the audit hash-chain head to ERC-8004 identity metadata. Root keys
   stay inside the deployer's boundary; we never touch custody.
+  MIT, 12 npm packages; English-first, built for global agent stacks.
 - *Live product evidence*（全部可独立验证）
-  - **Real settlement on Sepolia** (2026-09-07): SmartAccount
-    [0xa6cbDab1...EA36](https://sepolia.etherscan.io/address/0xa6cbdab1fae815c8578bff3c06df66c1f976ea36),
-    agent-signed intent of 25 executed by relayer in
-    [tx 0xb2b148...58270](https://sepolia.etherscan.io/tx/0xb2b148835dd11cef631fef6b1fb9d9088883c95eb01803aa3c23e11552458270)
+  - **Real USDC settlement on Base Sepolia** (2026-12): contract
+    `0xAcD182Dd5E1fb64f22C4d4B9142A691D9fd26Fc3` — 2 `status=1` transfers
+    (balances 950,000 / 50,000) and 5 `status=0` rejections (over per-tx,
+    over daily, tampered amount, replay, paused). Earlier "Executed event"
+    claims are superseded; settlement now moves tokens.
   - **On-chain adversarial rejections verified**: agent self-escalation →
     `SelfEscalationRejected`; over-limit spend → `AmountExceedsPerTx`
     (typed Solidity errors, simulated + asserted in CI-reproducible E2E)
   - JS ↔ Solidity canonical digest cross-check passes (no schema drift)
-  - **11 MIT npm packages published** (`aegis-vault`, `aegis-agent-sdk`,
+  - **12 MIT npm packages published** (`aegis-vault`, `aegis-agent-sdk`,
     `aegis-chain-eth`, `aegis-chain-sol`, `aegis-chain-adapters`,
     `aegis-agent-mcp`, `aegis-vault-cli`, `aegis-vault-mcp`,
-    `aegis-guardrail-x402`, `aegis-guardrail-ap2`, `aegis-erc8004`),
-    full matrix via tag-triggered CI with npm provenance (release v0.7.0)
+    `aegis-guardrail-x402`, `aegis-guardrail-ap2`,
+    `aegis-guardrail-mandate`, `aegis-erc8004`)
   - **Own agent identity anchored on ERC-8004 Sepolia** (2026-09-08):
     [agentId 31](https://sepolia.etherscan.io/address/0xf66e7cbdae1cb710fee7732e4e1f173624e137a7)
     on the community reference IdentityRegistry — KYA commitment
@@ -78,14 +84,23 @@ payments on Base.
     agent wallet bound via EIP-712 signature
     ([tx 0x294b...ed00](https://sepolia.etherscan.io/tx/0x294b38da2e3bea17b4f1c6e11a4eed94231d7fb36ae815d61ad6f8014924ed00));
     public KYA report: `docs/kya/AGENT-KYA.json`
-  - 649 tests across 9 workspaces, green; every claim above is
-    reproducible from the repo in <5 min
+  - 726 JS tests across 12 workspaces + 94 Foundry tests, green; every
+    claim above is reproducible from the repo
+  - **`agent-payment-scan` GitHub Action** (zero-dependency, SARIF): a
+    public-good scanner for six agent-payment risk classes — makes the
+    guardrail adoptable in any repo, in any language ecosystem
   - Demo E2E (offline, 30s): `npm run e2e:guardrail`; on-chain:
     `npm run e2e:smart-account`
 - *Why Base*
   x402's volume is 90% on Base; our guardrail evaluates x402 payment
   payloads and targets Base-native USDC settlement. Demo chain:
-  base-sepolia; settlement evidence on Sepolia (EVM-equivalent).
+  base-sepolia; real USDC settlement on Base Sepolia at
+  `0xAcD182Dd5E1fb64f22C4d4B9142A691D9fd26Fc3`.
+- *Global distribution*
+  English-first docs; npm + GitHub Marketplace; built for agent stacks on
+  any EVM chain, with Solana as a soft-guardrail path. The zero-dependency
+  `agent-payment-scan` Action lets any agent team adopt the review step
+  before they adopt the full guardrail.
 - *Milestones (90 days)*
   1. Guardrail adapter for x402 V2 header flow
      (PAYMENT-REQUIRED/PAYMENT-SIGNATURE/PAYMENT-RESPONSE) — publishable
@@ -94,7 +109,8 @@ payments on Base.
      open-source adopter), with per-agent KYA anchoring (our own agent
      identity is already anchored: ERC-8004 Sepolia agentId 31)
   3. Public dashboard: signed-snapshot explorer sample + audit
-     hash-chain verification guide
+     hash-chain verification guide; `agent-payment-scan` on GitHub
+     Marketplace
 - *Budget*: 1-3 ETH（ nomination 表单口径），open-source, non-commercial
 - *Links*: https://github.com/nexus-genesis/aegis-vault · npm `aegis-*`
 
@@ -125,19 +141,21 @@ payments on Base.
   format, verification protocol) is open and chain-agnostic; the
   snapshot + audit-chain format we're standardizing is reusable by any
   wallet, facilitator, or insurance protocol — not just our packages.
-- *Evidence*: 8 published npm packages + 3 guardrail packages in-repo;
-  649 tests green; **Sepolia real-settlement proof** — SmartAccount
-  [0xa6cb...EA36](https://sepolia.etherscan.io/address/0xa6cbdab1fae815c8578bff3c06df66c1f976ea36)
-  with relayer-broadcast agent spend
-  ([tx 0xb2b148...58270](https://sepolia.etherscan.io/tx/0xb2b148835dd11cef631fef6b1fb9d9088883c95eb01803aa3c23e11552458270))
-  and on-chain typed rejections of self-escalation & over-limit; no
-  users to overclaim — adoption is the milestone.
+  We are also publishing `agent-payment-scan`, a zero-dependency GitHub
+  Action that scans any agent-payment repo for six risk classes.
+- *Evidence*: 12 published npm packages; 726 JS tests + 94 Foundry tests
+  green; **real USDC settlement on Base Sepolia** — contract
+  `0xAcD182Dd5E1fb64f22C4d4B9142A691D9fd26Fc3`, 2 `status=1` transfers and
+  5 `status=0` rejections; on-chain typed rejections of self-escalation &
+  over-limit; no users to overclaim — adoption is the milestone.
 - *Milestones (2 quarters)*
   1. Open-sourced snapshot verification library for third-party
      facilitators (verify any aegis-signed authorization independently)
   2. Superchain deployment guide + Base/Optimism testnet settlement E2E
   3. External deployment #1 + per-agent ERC-8004 anchored KYA (own
      identity already anchored: Sepolia agentId 31), public report
+  4. `agent-payment-scan` on GitHub Marketplace with x402/AP2-specific
+     rules, adopted by at least one external repository
 - *Budget*: 里程碑制，按 Atlas 表单口径分三期
 
 **提交前核实**：Atlas 当期轮次（Rollup ecosystem 与 Retro Funding 的
@@ -204,7 +222,8 @@ payments on Base.
 > - 合约 `0xAcD182Dd5E1fb64f22C4d4B9142A691D9fd26Fc3`（Base Sepolia）
 > - 2 笔 `status=1` 的真实转账，余额 950,000 / 50,000
 > - 5 笔 `status=0` 的拒绝（超单笔 / 超日累计 / 篡改金额 / 重放 / 暂停）
-> - 合约测试 49（含 fuzz），npm 测试 697
+> - 合约测试 94（含 fuzz），npm 测试 726
+> - `agent-payment-scan` 已作为开源预检工具加入仓库；它是启发式扫描，不替代审计
 
 ## 审计资金（Lot B）
 
@@ -217,7 +236,7 @@ payments on Base.
 | Base Builder Grants 增加「审计预算」条目 | 人类提交 | 引用 SoW §1 规模 | 材料就绪 |
 | 静态分析 + 残余风险清单 | agent | — | 进行中 |
 
-> 询价前应说明：自审已完成（49 forge / 697 npm / INV-010..012 攻击矩阵）。
+> 询价前应说明：自审已完成（94 forge / 726 npm / INV-010..012 攻击矩阵）。
 > 目的是压缩范围，不是替代审计。
 
 > **范围决定（2026-12）**：审计**只买 Lot B**，Lot A（密钥托管 2,700 行）推迟到

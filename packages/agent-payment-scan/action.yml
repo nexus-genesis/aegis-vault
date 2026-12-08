@@ -1,0 +1,50 @@
+name: "Agent Payment Scan"
+description: "Heuristic security scan for agent payment code — x402, AP2, ERC-8004 and any EVM/Solana agent stack. Zero dependencies."
+author: "Aegis Vault"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "File or directory to scan."
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail the step when a finding at or above this severity is present: none | low | medium | high."
+    required: false
+    default: "none"
+  format:
+    description: "Output format: sarif | json | text."
+    required: false
+    default: "sarif"
+  output:
+    description: "Output file path. Use an empty string to print to stdout."
+    required: false
+    default: "agent-payment-scan.sarif"
+  exclude:
+    description: "Comma-separated directory or file names to skip (e.g. test,fixtures)."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run agent payment scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        SCAN_FORMAT: ${{ inputs.format }}
+        SCAN_OUTPUT: ${{ inputs.output }}
+        SCAN_FAIL_ON: ${{ inputs.fail-on }}
+        SCAN_EXCLUDE: ${{ inputs.exclude }}
+      run: |
+        set -euo pipefail
+        args=(--format "$SCAN_FORMAT" --fail-on "$SCAN_FAIL_ON")
+        if [ -n "$SCAN_OUTPUT" ]; then
+          args+=(--output "$SCAN_OUTPUT")
+        fi
+        if [ -n "$SCAN_EXCLUDE" ]; then
+          args+=(--exclude "$SCAN_EXCLUDE")
+        fi
+        node "$GITHUB_ACTION_PATH/src/cli.js" "${args[@]}" "$SCAN_PATH"
