@@ -1,0 +1,54 @@
+name: x402 on-chain dataset
+
+# 每周重新采样 24 小时窗口，产出符合 dataset/x402-onchain.schema.json 的数据集。
+# 产物上传为 artifact 并写进 job summary；是否提交到仓库由人工决定，
+# 避免 CI 自动改写被外部引用的数据文件。
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dataset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install workspace dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Contract check (committed dataset matches schema)
+        run: node scripts/x402-dataset.mjs --validate-only
+
+      - name: Sample 24h window
+        run: node scripts/x402-dataset.mjs --hours=24 --chunk-blocks=1800 --transfer-chunks=3
+
+      - name: Publish summary
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const d = JSON.parse(readFileSync("dataset/x402-onchain.json", "utf8"));
+            console.log(`window blocks ${d.window.fromBlock}..${d.window.toBlock} (${d.window.blocks} blocks), method ${d.methodVersion}`);
+            for (const m of d.measurements) {
+              console.log(`| ${m.id} | ${m.count} | ${m.rate.perDay} | ${m.rate.perDayChunkMin}–${m.rate.perDayChunkMax} | ${m.bound} |`);
+            }
+          ' > table.md
+          {
+            echo '### x402 on-chain dataset'
+            echo ''
+            echo '| measurement | count in window | per day | per-day chunk range | bound |'
+            echo '|---|---|---|---|---|'
+            cat table.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x402-dataset-${{ github.run_id }}
+          path: dataset/x402-onchain.json
+          retention-days: 90

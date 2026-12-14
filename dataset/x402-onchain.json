@@ -1,0 +1,247 @@
+{
+  "schemaVersion": "1.0.0",
+  "methodVersion": "2026-12-14.1",
+  "measuredAt": "2026-12-14T15:44:05.849Z",
+  "license": "MIT",
+  "generator": {
+    "name": "x402-dataset",
+    "version": "1.0.0",
+    "runId": null
+  },
+  "chain": {
+    "id": 8453,
+    "name": "Base",
+    "blockTimeSeconds": 2,
+    "blocksPerDay": 43200
+  },
+  "window": {
+    "fromBlock": 70319461,
+    "toBlock": 70362660,
+    "blocks": 43200,
+    "approxMinutes": 1440,
+    "chunkBlocks": 1800,
+    "rpc": "https://base-rpc.publicnode.com"
+  },
+  "tokens": [
+    {
+      "symbol": "USDC",
+      "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "decimals": 6
+    }
+  ],
+  "measurements": [
+    {
+      "id": "eip3009-global",
+      "label": "EIP-3009 AuthorizationUsed (global)",
+      "scope": "global",
+      "event": {
+        "signature": "AuthorizationUsed(address,bytes32)",
+        "topic0": "0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5"
+      },
+      "actor": {
+        "topicIndex": 1,
+        "role": "authorizer"
+      },
+      "count": 40881,
+      "uniqueActors": 1602,
+      "samples": [
+        {
+          "fromBlock": 70319461,
+          "toBlock": 70321260,
+          "count": 1107
+        },
+        {
+          "fromBlock": 70321261,
+          "toBlock": 70323060,
+          "count": 1082
+        },
+        {
+          "fromBlock": 70323061,
+          "toBlock": 70324860,
+          "count": 1214
+        },
+        {
+          "fromBlock": 70324861,
+          "toBlock": 70326660,
+          "count": 1545
+        },
+        {
+          "fromBlock": 70326661,
+          "toBlock": 70328460,
+          "count": 1929
+        },
+        {
+          "fromBlock": 70328461,
+          "toBlock": 70330260,
+          "count": 1867
+        },
+        {
+          "fromBlock": 70330261,
+          "toBlock": 70332060,
+          "count": 1670
+        },
+        {
+          "fromBlock": 70332061,
+          "toBlock": 70333860,
+          "count": 1447
+        },
+        {
+          "fromBlock": 70333861,
+          "toBlock": 70335660,
+          "count": 1323
+        },
+        {
+          "fromBlock": 70335661,
+          "toBlock": 70337460,
+          "count": 1244
+        },
+        {
+          "fromBlock": 70337461,
+          "toBlock": 70339260,
+          "count": 1314
+        },
+        {
+          "fromBlock": 70339261,
+          "toBlock": 70341060,
+          "count": 1300
+        },
+        {
+          "fromBlock": 70341061,
+          "toBlock": 70342860,
+          "count": 1568
+        },
+        {
+          "fromBlock": 70342861,
+          "toBlock": 70344660,
+          "count": 1840
+        },
+        {
+          "fromBlock": 70344661,
+          "toBlock": 70346460,
+          "count": 1929
+        },
+        {
+          "fromBlock": 70346461,
+          "toBlock": 70348260,
+          "count": 1767
+        },
+        {
+          "fromBlock": 70348261,
+          "toBlock": 70350060,
+          "count": 2145
+        },
+        {
+          "fromBlock": 70350061,
+          "toBlock": 70351860,
+          "count": 1836
+        },
+        {
+          "fromBlock": 70351861,
+          "toBlock": 70353660,
+          "count": 2048
+        },
+        {
+          "fromBlock": 70353661,
+          "toBlock": 70355460,
+          "count": 2436
+        },
+        {
+          "fromBlock": 70355461,
+          "toBlock": 70357260,
+          "count": 2121
+        },
+        {
+          "fromBlock": 70357261,
+          "toBlock": 70359060,
+          "count": 2189
+        },
+        {
+          "fromBlock": 70359061,
+          "toBlock": 70360860,
+          "count": 1902
+        },
+        {
+          "fromBlock": 70360861,
+          "toBlock": 70362660,
+          "count": 2058
+        }
+      ],
+      "rate": {
+        "perDay": 40881,
+        "perMonth": 1226430,
+        "perDayChunkMin": 25968,
+        "perDayChunkMax": 58464
+      },
+      "bound": "upper",
+      "rationale": "Any contract or relayer using EIP-3009 emits this event, so it bounds x402 settlement throughput from above rather than counting x402 calls."
+    },
+    {
+      "id": "usdc-transfers-global",
+      "label": "USDC Transfer (global, recent sub-range)",
+      "scope": "global",
+      "event": {
+        "signature": "Transfer(address,address,uint256)",
+        "topic0": "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+      },
+      "actor": {
+        "topicIndex": 1,
+        "role": "sender"
+      },
+      "count": 57004,
+      "uniqueActors": 6165,
+      "samples": [
+        {
+          "fromBlock": 70357261,
+          "toBlock": 70359060,
+          "count": 19101
+        },
+        {
+          "fromBlock": 70359061,
+          "toBlock": 70360860,
+          "count": 18673
+        },
+        {
+          "fromBlock": 70360861,
+          "toBlock": 70362660,
+          "count": 19230
+        }
+      ],
+      "rate": {
+        "perDay": 456032,
+        "perMonth": 13680960,
+        "perDayChunkMin": 448152,
+        "perDayChunkMax": 461520
+      },
+      "bound": "exact",
+      "rationale": "All USDC movement on Base in the sampled sub-range, used as the denominator. It covers only the recent chunks listed in samples and is not x402-specific."
+    }
+  ],
+  "derived": {
+    "ratios": [
+      {
+        "id": "eip3009-share-of-usdc-transfers",
+        "numerator": "eip3009-global",
+        "denominator": "usdc-transfers-global",
+        "value": 8.96,
+        "unit": "percent"
+      }
+    ],
+    "note": "Ratio uses an upper-bound numerator over an exact denominator, so the ratio is itself an upper bound."
+  },
+  "sellers": [],
+  "caveats": [
+    "AuthorizationUsed is not an x402-specific event; other protocols on Base emit it as well, so every global figure here is an upper bound, not an x402 count.",
+    "A single window is noisy. perDayChunkMin and perDayChunkMax show the spread implied by the least and most active full chunk; quote the range, not the point estimate.",
+    "The Transfer denominator covers only the sub-range listed in its samples, which is shorter than the top-level window; do not divide raw counts across measurements.",
+    "Per-seller figures, when present, come from USDC transfers to a manifest payTo address and therefore include any non-x402 transfers to that address."
+  ],
+  "reproduce": {
+    "command": "node scripts/x402-dataset.mjs --hours=24 --chunk-blocks=1800 --transfer-chunks=3",
+    "requires": [
+      "Node.js >= 20",
+      "a reachable Base mainnet RPC",
+      "npm install (ajv, ajv-formats, @noble/hashes)"
+    ],
+    "notes": "Public RPC providers cap eth_getLogs block ranges, so the window is polled in chunkBlocks-sized sub-ranges recorded in every samples entry."
+  }
+}

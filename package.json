@@ -17,6 +17,7 @@
     "scan:agent-payments": "node packages/agent-payment-scan/src/cli.js",
     "smoke:release": "node scripts/release-smoke.mjs",
     "test:guardrail-examples": "node scripts/check-guardrail-examples.mjs",
+    "dataset:x402": "node scripts/x402-dataset.mjs",
     "sync:deny-list": "node scripts/sync-deny-list.mjs",
     "check:deny-list": "node scripts/sync-deny-list.mjs --check",
     "release:bump": "node scripts/release-bump.mjs",
