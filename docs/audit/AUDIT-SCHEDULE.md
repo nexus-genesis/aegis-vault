@@ -1,7 +1,7 @@
 # 审计排期与执行计划（内部）
 
 - **状态**：草案，内部使用
-- **最后更新**：2026-12-07
+- **最后更新**：2026-12-22
 - **关联文档**：
   [PHASE2-AUDIT-SCOPE-SPEC.md](./PHASE2-AUDIT-SCOPE-SPEC.md)、
   [PHASE2B-AUDIT-ADDENDUM.md](./PHASE2B-AUDIT-ADDENDUM.md)、
@@ -12,7 +12,9 @@
 ## 0. 结论摘要
 
 - 审计分 **Lot A（密钥托管与会话生命周期）** 与 **Lot B（链上结算与离线授权）** 两批，沿用现有 SOW。
-- 当前处于 **M0 内部就绪**，**还不能直接发出 SOW**：范围文档尚未覆盖 2026-12 的 Phase 2–5 变更，SOW 中的测试与代码规模数字已过期。
+- 当前 **M0 内部就绪基本完成**：范围增量（`PHASE2C-AUDIT-ADDENDUM.md`）、SOW v2 数字、预算草案已补齐，
+  审计基线 `AUDIT_BASELINE_SHA` 已固定为 `0b84e9b7132cb0a8e5f683c69a7934e1789e2313`（PR #11 合并后的 upstream `main`）；
+  剩余：法务实体/联系地址、选商。
 - 关键路径：**补范围增量 → 冻结基线 → 选商 → 执行 → 分级修复 → 复测 → 披露**。
 - 冻结前不得再改安全相关代码；必须改时按 §7 重新基线。
 
@@ -27,6 +29,8 @@
 
 - 冻结时在 SOW 中写入一个 **commit SHA**（`AUDIT_BASELINE_SHA`），不使用 tag。
   v0.8.0 的 tag 曾从 `6e1459d` 移到 `8e0abff`，tag 不再适合作为审计基线。
+- **当前基线**：`AUDIT_BASELINE_SHA = 0b84e9b7132cb0a8e5f683c69a7934e1789e2313`
+  （2026-12-22 PR #11 合并后的 upstream `main` HEAD）。
 - 基线确定后，审计方 clone 该 SHA，CI 与测试命令固定不变。
 
 ## 2. 当前就绪度
@@ -34,8 +38,8 @@
 | 项目 | 状态 | 说明 |
 |---|---|---|
 | 自审（Slither） | 已完成 | 无 Critical/High；Medium 均为设计选择或已 fail-closed |
-| Foundry 测试 | 已完成 | **94 passed**（SOW 仍写 49） |
-| JS 测试 | 已完成 | 10 个包、**726 个用例**，全部通过（SOW 仍写 697） |
+| Foundry 测试 | 已完成 | **94 passed**（SOW v2 已刷新） |
+| JS 测试 | 已完成 | 11 个包、**769 个用例**（SOW v2 已刷新；聚合 765 + smoke 超时复跑 4/4） |
 | npm 发布 | 已完成 | 12 个包已发布到 0.8.0 轮次版本 |
 | 外部 SOW | 草稿 v2 | 数字与范围已刷新（见 `AUDIT-SOW-EXTERNAL.md`），待补法务实体与联系地址 |
 | 范围增量（Phase 2–5） | 已完成初版 | `PHASE2C-AUDIT-ADDENDUM.md` 已覆盖 §3 的 1–8 项与 Phase 2 审计前加固 |
@@ -120,7 +124,7 @@
 | 1 | 写 `PHASE2C-AUDIT-ADDENDUM.md`（§3 的 1–7 项） | 安全负责人 | 范围增量附件 | 已完成初版（2026-12-22） |
 | 2 | 刷新 SOW 数字（94 / 全量 JS 用例、行数、发布版本） | 维护者 | SOW v2 | 已完成（2026-12-22） |
 | 3 | 新建 `docs/governance/PROPOSAL_AUDIT_BUDGET.md` | 维护者 | 预算与 Lot 拆分 | 已完成草案（2026-12-22） |
-| 4 | 确定 `AUDIT_BASELINE_SHA`（M0 结束时） | 维护者 | SOW 中的基线字段 | 待冻结（需先合并范围增量 PR） |
+| 4 | 确定 `AUDIT_BASELINE_SHA`（M0 结束时） | 维护者 | SOW 中的基线字段 | 已完成：`0b84e9b7132cb0a8e5f683c69a7934e1789e2313`（2026-12-22） |
 | 5 | 建立 3–5 家审计方短名单 | 维护者 | 选商表 | 未开始 |
 
 ## 10. 变更记录
@@ -129,3 +133,5 @@
 - 2026-12-22：M0 内部就绪推进——新增 `PHASE2C-AUDIT-ADDENDUM.md`（含 Phase 2 审计前加固明细），
   刷新 `AUDIT-SOW-EXTERNAL.md` 数字与范围，新建 `docs/governance/PROPOSAL_AUDIT_BUDGET.md` 草案；
   更新 §2 就绪度与 §9 状态。
+- 2026-12-22：PR #11 已合并至 upstream `main`（merge commit `0b84e9b7132cb0a8e5f683c69a7934e1789e2313`），
+  固定 `AUDIT_BASELINE_SHA` 并回填 SOW / 本文件 §1 / §2 / §9。

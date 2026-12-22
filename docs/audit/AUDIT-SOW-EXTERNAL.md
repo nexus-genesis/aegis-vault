@@ -108,8 +108,10 @@ Detailed question lists: `PHASE2B-AUDIT-ADDENDUM.md` §3 (domains G–I) and
   (`0x91c4f21749ca6ecf24463a0313917f76f40cdb87416ab047470d439b5920be92`,
   `0x6885e9e6cd573fcf2c47710ea3af216eef0fbdc61d1f6dfed1ae3ca6822acc4d`).
 - CI: Node 18/20/22 + Foundry, on every push.
-- Audit baseline commit (`AUDIT_BASELINE_SHA`) is fixed in this SOW at M0
-  freeze; candidate is the merge commit of the Phase 2 hardening PR (#11).
+- **Audit baseline (`AUDIT_BASELINE_SHA`):** `0b84e9b7132cb0a8e5f683c69a7934e1789e2313`
+  (upstream `main` after PR #11 was merged on 2026-12-22). Auditors clone this
+  exact commit; any later security-relevant change requires re-baselining per
+  the freeze rule in `AUDIT-SCHEDULE.md` §7.
 
 ## 5. Work we have already done (to keep the quote honest)
 

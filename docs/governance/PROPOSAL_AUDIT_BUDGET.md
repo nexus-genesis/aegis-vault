@@ -80,4 +80,4 @@
 - [ ] 选定商业审计 vs Code4rena（或组合方案）
 - [ ] 确认法务实体、`security@` 联系地址与合同签署人（SOW §7）
 - [ ] 获取 3–5 家报价并替换 §3 规划区间
-- [ ] 在 M0 冻结后确定 `AUDIT_BASELINE_SHA`
+- [x] 在 M0 冻结后确定 `AUDIT_BASELINE_SHA`：`0b84e9b7132cb0a8e5f683c69a7934e1789e2313`（2026-12-22 PR #11 合并后）
