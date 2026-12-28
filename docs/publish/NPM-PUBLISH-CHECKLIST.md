@@ -4,15 +4,16 @@
 
 现状（2026-12 实测，勿凭印象）：
 
-- **发布已完成（v0.8.0 轮次）**：12 个包均已在 npm，`latest` 与仓库一致：
-  `aegis-vault@0.8.0`、`aegis-chain-eth@0.8.0`、`aegis-agent-sdk@0.6.0`、
-  `aegis-chain-sol@0.5.2`、`aegis-chain-adapters@0.5.2`、`aegis-agent-mcp@0.6.0`、
-  `guardrail-x402/ap2@0.2.0`、`guardrail-mandate@0.1.0`、`erc8004@0.2.0`、
-  `vault-cli@0.2.0`、`vault-mcp@0.2.0`。
+- **发布已完成（v0.8.1 轮次）**：9 个有改动的包已发 patch，`latest` 与仓库一致：
+  `aegis-vault@0.8.1`、`aegis-chain-eth@0.8.1`、`aegis-agent-sdk@0.6.1`、
+  `aegis-chain-sol@0.5.3`、`aegis-chain-adapters@0.5.3`、`guardrail-x402/ap2@0.2.1`、
+  `vault-cli@0.2.1`、`vault-mcp@0.2.1`；未改动的 `aegis-agent-mcp@0.6.0`、
+  `guardrail-mandate@0.1.0`、`erc8004@0.2.0` 保持原版本（CI 跳过）。
+- **未发布**：`aegis-agent-payment-scan@0.1.0` —— `npm-publish.yml` 的 publish 循环尚未包含
+  `packages/agent-payment-scan`，且新包需要先在 npmjs.com 配置 Trusted Publisher。
 - **元数据**：`description` 全包已有；`repository` 已补齐；各包 `LICENSE` 已补齐。
-- **`exports`**：7 个包已有；仍缺的 5 个是 `aegis-agent-mcp`、`aegis-guardrail-x402`、
-  `aegis-guardrail-ap2`、`aegis-vault-cli`、`aegis-vault-mcp`。**不要盲目补** —— 给已发布包加
-  `exports` 会禁掉现有深层导入，属破坏性变更，放到下一次 minor（0.9.0）一起做。
+- **`exports`**：`guardrail-x402/ap2`、`vault-cli`、`vault-mcp` 在 v0.8.1 补上（深层导入受限，
+  属破坏性变更）；`aegis-agent-mcp` 的 `exports` 已在仓库、待下次发布带上；其余包已有。
 
 ## 0. 前置检查
 
@@ -114,15 +115,21 @@ node --input-type=module -e "import('aegis-guardrail-mandate').then(m=>console.l
 
 ---
 
-## 已完成（2026-12，v0.8.0 轮次）
+## 已完成（2026-12，v0.8.1 轮次）
 
-1. **Trusted Publisher 已配齐** —— 12 个包均已配置并成功发布（OIDC + provenance）。
-2. **版本断层已消除** —— 12 个包均为 0.8.0 轮次版本，`latest` 与仓库一致（见开头"现状"）。
-3. **`guardrail-mandate` 已首发** —— `0.1.0` 已发布。
+1. **代码与 npm 对齐** —— 9 个在 v0.8.0 之后有改动的包已发 patch：`aegis-vault@0.8.1`
+   包含 12-22 Phase 2 加固（custody `jti`、session canonical 等），`guardrail-x402/ap2`、
+   `vault-cli`、`vault-mcp` 补上 `exports` 映射，`chain-eth` 的 `files` 只保留 `test/helpers`。
+2. **tag 与发布来源一致** —— `v0.8.1` 指向 `02a58c6`；preflight、publish、registry-smoke 均通过。
+3. **`exports` 4 包补齐** —— `guardrail-x402/ap2`、`vault-cli`、`vault-mcp` 已随 patch 发布。
 
 ## 仍待处理
 
-1. **`exports` 补齐** —— 5 个包仍缺（`aegis-agent-mcp`、`aegis-guardrail-x402`、`aegis-guardrail-ap2`、`aegis-vault-cli`、`aegis-vault-mcp`），放到下一个 minor（0.9.0），避免破坏深层导入。
-2. **`aegis-chain-eth` 的 `files` 包含 `test`** —— 确认是否只保留 `test/helpers`（当前是有意暴露测试辅助）。
-3. **审计** —— 结算腿改动 `SmartAccount.sol` 属必审范围；外部依赖，不阻塞发布。
+1. **`aegis-agent-payment-scan@0.1.0` 未发布** —— 需要（a）把 `packages/agent-payment-scan`
+   加入 `npm-publish.yml` publish 循环（需 `workflow` scope），（b）在 npmjs.com 为该包配置
+   Trusted Publisher。
+2. **`exports` 属破坏性变更** —— 4 个包在 patch 版本（0.2.1）中新增 `exports`，旧版本无此限制；
+   使用未公开深层导入的消费者需改用导出入口（或固定旧版本）。`aegis-agent-mcp` 的 `exports`
+   已在仓库，待下次发布带上。
+3. **审计** —— 外部审计未开始，不阻塞发布。
 4. **tag 不可移动** —— 发布后的 tag 不得指向新提交；修 CI 用新 patch 版本（见 [RELEASE-RUNBOOK.md](./RELEASE-RUNBOOK.md) §3）。

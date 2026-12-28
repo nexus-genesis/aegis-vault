@@ -43,24 +43,24 @@ npm run test:release-packages                     # 全量包测试
 
 ---
 
-## 2. 最近一轮（v0.8.1）的版本与顺序（**待发布**）
+## 2. 最近一轮（v0.8.1）的版本与顺序（**已全部发布**）
 
 下表是本轮（v0.8.1，patch）的版本与顺序，用于核对。**下一轮发布前**，把「本轮发布」列替换为各包 `package.json` 的真实版本，并重置状态列。
 
 | # | 包 | 本轮发布 | 状态 | 依赖约束 |
 |---|---|---|---|---|
-| 1 | `aegis-vault` | 0.8.1 | 待发布 | — |
-| 2 | `aegis-chain-eth` | **0.8.1** | 待发布 | → aegis-vault ^0.8.1, aegis-agent-sdk ^0.6.1 |
-| 3 | `aegis-agent-sdk` | 0.6.1 | 待发布 | → aegis-vault ^0.8.1, peer chain-eth ^0.8.1 |
-| 4 | `aegis-chain-sol` | 0.5.3 | 待发布 | → aegis-vault ^0.8.1 |
-| 5 | `aegis-chain-adapters` | 0.5.3 | 待发布 | → aegis-vault ^0.8.1, chain-eth ^0.8.1, chain-sol ^0.5.3 |
+| 1 | `aegis-vault` | 0.8.1 | 已发布 | — |
+| 2 | `aegis-chain-eth` | **0.8.1** | 已发布 | → aegis-vault ^0.8.1, aegis-agent-sdk ^0.6.1 |
+| 3 | `aegis-agent-sdk` | 0.6.1 | 已发布 | → aegis-vault ^0.8.1, peer chain-eth ^0.8.1 |
+| 4 | `aegis-chain-sol` | 0.5.3 | 已发布 | → aegis-vault ^0.8.1 |
+| 5 | `aegis-chain-adapters` | 0.5.3 | 已发布 | → aegis-vault ^0.8.1, chain-eth ^0.8.1, chain-sol ^0.5.3 |
 | 6 | `aegis-agent-mcp` | 0.6.0 | 未改动（CI 跳过） | → agent-sdk ^0.6.0, chain-adapters ^0.5.0, chain-eth ^0.8.0 |
-| 7 | `aegis-guardrail-x402` | 0.2.1 | 待发布 | → aegis-vault ^0.8.1 |
-| 8 | `aegis-guardrail-ap2` | 0.2.1 | 待发布 | — |
+| 7 | `aegis-guardrail-x402` | 0.2.1 | 已发布 | → aegis-vault ^0.8.1 |
+| 8 | `aegis-guardrail-ap2` | 0.2.1 | 已发布 | — |
 | 9 | `aegis-guardrail-mandate` | 0.1.0 | 未改动（CI 跳过） | → chain-eth ^0.8.0 |
 | 10 | `aegis-erc8004` | 0.2.0 | 未改动（CI 跳过） | — |
-| 11 | `aegis-vault-cli` | 0.2.1 | 待发布 | → aegis-vault ^0.8.1 |
-| 12 | `aegis-vault-mcp` | 0.2.1 | 待发布 | → aegis-vault ^0.8.1 |
+| 11 | `aegis-vault-cli` | 0.2.1 | 已发布 | → aegis-vault ^0.8.1 |
+| 12 | `aegis-vault-mcp` | 0.2.1 | 已发布 | → aegis-vault ^0.8.1 |
 
 本轮内容：把 v0.8.0 之后 main 上的安全加固与元数据修正同步到 npm——12-22 Phase 2 加固
 （session canonical 签名、custody `jti`、signer 白名单、密钥生命周期）、12-07 五个包补
