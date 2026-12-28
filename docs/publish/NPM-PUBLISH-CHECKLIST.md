@@ -9,8 +9,9 @@
   `aegis-chain-sol@0.5.3`、`aegis-chain-adapters@0.5.3`、`guardrail-x402/ap2@0.2.1`、
   `vault-cli@0.2.1`、`vault-mcp@0.2.1`；未改动的 `aegis-agent-mcp@0.6.0`、
   `guardrail-mandate@0.1.0`、`erc8004@0.2.0` 保持原版本（CI 跳过）。
-- **未发布**：`aegis-agent-payment-scan@0.1.0` —— 已加入 `npm-publish.yml` publish 循环；
-  npm OIDC 不能首发新包，需手工发 0.1.0 后在 npmjs.com 配置 Trusted Publisher。
+- **已发布（新包首发）**：`aegis-agent-payment-scan@0.1.0` —— 2026-12-28 手工首发（npm 返回
+  `202` 后先上架 `0.0.0-stage` 占位版本，约 4 分钟后 `0.1.0` 转为 `latest`）；已配置
+  Trusted Publisher（`npm-publish.yml` / `production`），后续版本由 CI 发布。
 - **元数据**：`description` 全包已有；`repository` 已补齐；各包 `LICENSE` 已补齐。
 - **`exports`**：`guardrail-x402/ap2`、`vault-cli`、`vault-mcp` 在 v0.8.1 补上（深层导入受限，
   属破坏性变更）；`aegis-agent-mcp` 的 `exports` 已在仓库、待下次发布带上；其余包已有。
@@ -74,7 +75,7 @@ npm ls --workspaces --depth=0
 **推荐：CI + provenance**（可验证"这个包确实由这个仓库的这次提交构建"）。
 
 ```yaml
-# .github/workflows/npm-publish.yml 关键片段（实际按依赖顺序发布 12 个包）
+# .github/workflows/npm-publish.yml 关键片段（实际按依赖顺序发布 13 个包）
 permissions:
   contents: read
   id-token: write
@@ -125,10 +126,8 @@ node --input-type=module -e "import('aegis-guardrail-mandate').then(m=>console.l
 
 ## 仍待处理
 
-1. **`aegis-agent-payment-scan@0.1.0` 未发布** —— 已加入 publish 循环；还需（a）手工首发
-   0.1.0（npm 登录 + 2FA），（b）在 npmjs.com 为该包配置 Trusted Publisher。
-2. **`exports` 属破坏性变更** —— 4 个包在 patch 版本（0.2.1）中新增 `exports`，旧版本无此限制；
+1. **`exports` 属破坏性变更** —— 4 个包在 patch 版本（0.2.1）中新增 `exports`，旧版本无此限制；
    使用未公开深层导入的消费者需改用导出入口（或固定旧版本）。`aegis-agent-mcp` 的 `exports`
    已在仓库，待下次发布带上。
-3. **审计** —— 外部审计未开始，不阻塞发布。
-4. **tag 不可移动** —— 发布后的 tag 不得指向新提交；修 CI 用新 patch 版本（见 [RELEASE-RUNBOOK.md](./RELEASE-RUNBOOK.md) §3）。
+2. **审计** —— 外部审计未开始，不阻塞发布。
+3. **tag 不可移动** —— 发布后的 tag 不得指向新提交；修 CI 用新 patch 版本（见 [RELEASE-RUNBOOK.md](./RELEASE-RUNBOOK.md) §3）。

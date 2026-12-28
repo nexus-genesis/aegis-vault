@@ -40,7 +40,7 @@
 | 自审（Slither） | 已完成 | 无 Critical/High；Medium 均为设计选择或已 fail-closed |
 | Foundry 测试 | 已完成 | **94 passed**（SOW v2 已刷新） |
 | JS 测试 | 已完成 | 11 个包、**769 个用例**（SOW v2 已刷新；聚合 765 + smoke 超时复跑 4/4） |
-| npm 发布 | 已完成 | 12 个包已发布到 0.8.0 轮次版本 |
+| npm 发布 | 已完成 | 13 个包已发布（v0.8.1 轮次 + `aegis-agent-payment-scan@0.1.0`） |
 | 外部 SOW | 草稿 v2 | 数字与范围已刷新（见 `AUDIT-SOW-EXTERNAL.md`），待补法务实体与联系地址 |
 | 范围增量（Phase 2–5） | 已完成初版 | `PHASE2C-AUDIT-ADDENDUM.md` 已覆盖 §3 的 1–8 项与 Phase 2 审计前加固 |
 | 预算文档 | 草案已建 | `docs/governance/PROPOSAL_AUDIT_BUDGET.md`（规划区间，待 M1 正式报价替换） |
@@ -67,7 +67,7 @@
 
 - `PHASE2-AUDIT-SCOPE-SPEC.md` 将"无迭代下限""metadata 未进 AAD"列为疑点——现已修复。
 - 域 F 描述的是 v1 直接派生；v2 已加入域分离，二者需分别审计。
-- `AUDIT-SOW-EXTERNAL.md` 的 49 / 697 应更新为 **94 / 726**，行数按冻结基线重算。
+- `AUDIT-SOW-EXTERNAL.md` 的 49 / 697 应更新为 **94 / 769**，行数按冻结基线重算。
 
 ## 4. 里程碑与退出标准
 

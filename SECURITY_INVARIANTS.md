@@ -319,7 +319,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 
 ## 4. 验证方式（CI 集成）
 
-每条不变量对应一组自动化测试；正式包入口 `npm run test:release-packages` 覆盖 12 个正式发布包，验收口径：**所有攻击路径 fail closed**，且必须有可引用的测试/链上收据证据（`Architecture → Threat → Invariant → Control → Test → Evidence`）。
+每条不变量对应一组自动化测试；正式包入口 `npm run test:release-packages` 覆盖 13 个正式发布包，验收口径：**所有攻击路径 fail closed**，且必须有可引用的测试/链上收据证据（`Architecture → Threat → Invariant → Control → Test → Evidence`）。
 
 ### 4.1 测试入口映射（当前仓库）
 

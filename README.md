@@ -40,6 +40,7 @@ Aegis     →  what it is allowed to do    (delegated authorization)
 | `aegis-guardrail-ap2` | AP2 evidence binding: the evidence must be the evidence that was authorized |
 | `aegis-guardrail-mandate` | Spend-mandate codec + reference verifier (spec v1) |
 | `aegis-erc8004` | ERC-8004 agent registry helpers |
+| `aegis-agent-payment-scan` | Zero-dependency scanner + GitHub Action for agent-payment risk patterns (text / JSON / SARIF) |
 
 ## Quickstart
 

@@ -1,4 +1,4 @@
-# 发布 Runbook — npm 12 个包
+# 发布 Runbook — npm 13 个包
 
 一页纸：从本地检查到发完验证。所有命令在**仓库根**执行。
 
@@ -61,15 +61,17 @@ npm run test:release-packages                     # 全量包测试
 | 10 | `aegis-erc8004` | 0.2.0 | 未改动（CI 跳过） | — |
 | 11 | `aegis-vault-cli` | 0.2.1 | 已发布 | → aegis-vault ^0.8.1 |
 | 12 | `aegis-vault-mcp` | 0.2.1 | 已发布 | → aegis-vault ^0.8.1 |
+| 13 | `aegis-agent-payment-scan` | 0.1.0 | 已发布（2026-12-28 手工首发） | — |
 
 本轮内容：把 v0.8.0 之后 main 上的安全加固与元数据修正同步到 npm——12-22 Phase 2 加固
 （session canonical 签名、custody `jti`、signer 白名单、密钥生命周期）、12-07 五个包补
 `exports` 映射（深层导入受限，属破坏性变更，随 patch 一并发布）、12-07 chain-eth `files`
 只保留 `test/helpers`。未改动版本的三包由 CI 按「已存在，跳过」处理。
 
-`aegis-agent-payment-scan@0.1.0` **未随本轮发布**：已加入 `npm-publish.yml` 的 publish 循环，
-但 npm 的 OIDC 不能创建尚不存在的包——需先手工首发 0.1.0（npm 登录 + 2FA），再在 npmjs.com
-配置 Trusted Publisher，之后的版本由 CI 发布。
+`aegis-agent-payment-scan@0.1.0` 于 2026-12-28 手工首发（npm OIDC 不能创建尚不存在的包）：
+发布时 npm 返回 `202` 并先上架 `0.0.0-stage` 占位版本，约 4 分钟后 `0.1.0` 转为 `latest`。
+随后用 `npm trust github aegis-agent-payment-scan --repo nexus-genesis/aegis-vault --file npm-publish.yml --env production --allow-publish`
+配置了 Trusted Publisher（id `836172e8-1757-4fb5-b882-8c1ec5b5d7c9`），之后的版本由 CI 发布。
 
 `release:check-deps` 会按上表顺序核对：依赖指向未发布版本时直接 FAIL，阻止进入 publish。
 
