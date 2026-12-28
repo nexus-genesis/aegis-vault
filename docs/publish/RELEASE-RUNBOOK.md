@@ -43,26 +43,33 @@ npm run test:release-packages                     # 全量包测试
 
 ---
 
-## 2. 最近一轮（v0.8.0）的版本与顺序（**已全部发布**）
+## 2. 最近一轮（v0.8.1）的版本与顺序（**待发布**）
 
-下表是本轮的实际结果，用于核对。**下一轮发布前**，把「本轮发布」列替换为各包 `package.json` 的真实版本，并重置状态列。
+下表是本轮（v0.8.1，patch）的版本与顺序，用于核对。**下一轮发布前**，把「本轮发布」列替换为各包 `package.json` 的真实版本，并重置状态列。
 
 | # | 包 | 本轮发布 | 状态 | 依赖约束 |
 |---|---|---|---|---|
-| 1 | `aegis-vault` | 0.8.0 | 已发布 | — |
-| 2 | `aegis-chain-eth` | **0.8.0** | 已发布 | 其余包都依赖它，必须第一个发 |
-| 3 | `aegis-agent-sdk` | 0.6.0 | 已发布 | → chain-eth ^0.8.0 |
-| 4 | `aegis-chain-sol` | 0.5.2 | 已发布 | — |
-| 5 | `aegis-chain-adapters` | 0.5.2 | 已发布 | → chain-eth ^0.8.0 |
-| 6 | `aegis-agent-mcp` | 0.6.0 | 已发布 | → chain-eth ^0.8.0 |
-| 7 | `aegis-guardrail-x402` | 0.2.0 | 已发布 | — |
-| 8 | `aegis-guardrail-ap2` | 0.2.0 | 已发布 | — |
-| 9 | `aegis-guardrail-mandate` | 0.1.0 | 已发布（首个版本） | → chain-eth ^0.8.0 |
-| 10 | `aegis-erc8004` | 0.2.0 | 已发布 | — |
-| 11 | `aegis-vault-cli` | 0.2.0 | 已发布 | — |
-| 12 | `aegis-vault-mcp` | 0.2.0 | 已发布 | — |
+| 1 | `aegis-vault` | 0.8.1 | 待发布 | — |
+| 2 | `aegis-chain-eth` | **0.8.1** | 待发布 | → aegis-vault ^0.8.1, aegis-agent-sdk ^0.6.1 |
+| 3 | `aegis-agent-sdk` | 0.6.1 | 待发布 | → aegis-vault ^0.8.1, peer chain-eth ^0.8.1 |
+| 4 | `aegis-chain-sol` | 0.5.3 | 待发布 | → aegis-vault ^0.8.1 |
+| 5 | `aegis-chain-adapters` | 0.5.3 | 待发布 | → aegis-vault ^0.8.1, chain-eth ^0.8.1, chain-sol ^0.5.3 |
+| 6 | `aegis-agent-mcp` | 0.6.0 | 未改动（CI 跳过） | → agent-sdk ^0.6.0, chain-adapters ^0.5.0, chain-eth ^0.8.0 |
+| 7 | `aegis-guardrail-x402` | 0.2.1 | 待发布 | → aegis-vault ^0.8.1 |
+| 8 | `aegis-guardrail-ap2` | 0.2.1 | 待发布 | — |
+| 9 | `aegis-guardrail-mandate` | 0.1.0 | 未改动（CI 跳过） | → chain-eth ^0.8.0 |
+| 10 | `aegis-erc8004` | 0.2.0 | 未改动（CI 跳过） | — |
+| 11 | `aegis-vault-cli` | 0.2.1 | 待发布 | → aegis-vault ^0.8.1 |
+| 12 | `aegis-vault-mcp` | 0.2.1 | 待发布 | → aegis-vault ^0.8.1 |
 
-`chain-eth` 从 `0.4.0` 直接到 `0.8.0`：`0.5.0`–`0.7.0` 均未发布、不占用。除 v2/v2.1 合约破坏性变更外，0.8.0 还要求双凭据会话显式传 `signatureScheme`。
+本轮内容：把 v0.8.0 之后 main 上的安全加固与元数据修正同步到 npm——12-22 Phase 2 加固
+（session canonical 签名、custody `jti`、signer 白名单、密钥生命周期）、12-07 五个包补
+`exports` 映射（深层导入受限，属破坏性变更，随 patch 一并发布）、12-07 chain-eth `files`
+只保留 `test/helpers`。未改动版本的三包由 CI 按「已存在，跳过」处理。
+
+`aegis-agent-payment-scan@0.1.0` **不在本轮发布序列**：`npm-publish.yml` 的 publish 循环
+尚未包含 `packages/agent-payment-scan`，且新包需要先在 npmjs.com 配置 Trusted Publisher。
+
 `release:check-deps` 会按上表顺序核对：依赖指向未发布版本时直接 FAIL，阻止进入 publish。
 
 ---
@@ -138,7 +145,7 @@ git push origin vX.Y.Z
 ## 5. 发完验证（3 分钟）
 
 ```bash
-for n in aegis-agent-sdk aegis-chain-eth aegis-chain-sol aegis-chain-adapters \
+for n in aegis-vault aegis-agent-sdk aegis-chain-eth aegis-chain-sol aegis-chain-adapters \
          aegis-agent-mcp aegis-guardrail-x402 aegis-guardrail-ap2 \
          aegis-guardrail-mandate aegis-erc8004 aegis-vault-cli aegis-vault-mcp; do
   printf "%-26s " "$n"; npm view "$n" version

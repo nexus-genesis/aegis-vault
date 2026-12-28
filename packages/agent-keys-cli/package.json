@@ -1,6 +1,6 @@
 {
   "name": "aegis-vault-cli",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "CLI for Aegis Vault agent-keys — key generation, signing, session management",
   "type": "module",
   "bin": {
@@ -13,7 +13,7 @@
     "src"
   ],
   "dependencies": {
-    "aegis-vault": "^0.8.0"
+    "aegis-vault": "^0.8.1"
   },
   "engines": {
     "node": ">=18"
