@@ -158,7 +158,7 @@ jobs:
       # ("View the raw logs" requires login), which made the first publish
       # attempt (run 34240906601) undiagnosable. Job summaries render
       # publicly on the run page.
-      - name: Publish 12 packages (dependency order, provenance)
+      - name: Publish 13 packages (dependency order, provenance)
         if: ${{ env.PUBLISH_ENABLED == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -171,7 +171,8 @@ jobs:
                    packages/chain-sol packages/chain-adapters mcp-server \
                    packages/guardrail-x402 packages/guardrail-ap2 \
                    packages/guardrail-mandate packages/registry-8004 \
-                   packages/agent-keys-cli packages/agent-keys-mcp; do
+                   packages/agent-keys-cli packages/agent-keys-mcp \
+                   packages/agent-payment-scan; do
             name=$(node -p "require('./' + process.argv[1] + '/package.json').name" "$p")
             version=$(node -p "require('./' + process.argv[1] + '/package.json').version" "$p")
             # Idempotent re-runs: after a partial release (e.g. the first

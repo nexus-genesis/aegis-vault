@@ -9,8 +9,8 @@
   `aegis-chain-sol@0.5.3`、`aegis-chain-adapters@0.5.3`、`guardrail-x402/ap2@0.2.1`、
   `vault-cli@0.2.1`、`vault-mcp@0.2.1`；未改动的 `aegis-agent-mcp@0.6.0`、
   `guardrail-mandate@0.1.0`、`erc8004@0.2.0` 保持原版本（CI 跳过）。
-- **未发布**：`aegis-agent-payment-scan@0.1.0` —— `npm-publish.yml` 的 publish 循环尚未包含
-  `packages/agent-payment-scan`，且新包需要先在 npmjs.com 配置 Trusted Publisher。
+- **未发布**：`aegis-agent-payment-scan@0.1.0` —— 已加入 `npm-publish.yml` publish 循环；
+  npm OIDC 不能首发新包，需手工发 0.1.0 后在 npmjs.com 配置 Trusted Publisher。
 - **元数据**：`description` 全包已有；`repository` 已补齐；各包 `LICENSE` 已补齐。
 - **`exports`**：`guardrail-x402/ap2`、`vault-cli`、`vault-mcp` 在 v0.8.1 补上（深层导入受限，
   属破坏性变更）；`aegis-agent-mcp` 的 `exports` 已在仓库、待下次发布带上；其余包已有。
@@ -125,9 +125,8 @@ node --input-type=module -e "import('aegis-guardrail-mandate').then(m=>console.l
 
 ## 仍待处理
 
-1. **`aegis-agent-payment-scan@0.1.0` 未发布** —— 需要（a）把 `packages/agent-payment-scan`
-   加入 `npm-publish.yml` publish 循环（需 `workflow` scope），（b）在 npmjs.com 为该包配置
-   Trusted Publisher。
+1. **`aegis-agent-payment-scan@0.1.0` 未发布** —— 已加入 publish 循环；还需（a）手工首发
+   0.1.0（npm 登录 + 2FA），（b）在 npmjs.com 为该包配置 Trusted Publisher。
 2. **`exports` 属破坏性变更** —— 4 个包在 patch 版本（0.2.1）中新增 `exports`，旧版本无此限制；
    使用未公开深层导入的消费者需改用导出入口（或固定旧版本）。`aegis-agent-mcp` 的 `exports`
    已在仓库，待下次发布带上。

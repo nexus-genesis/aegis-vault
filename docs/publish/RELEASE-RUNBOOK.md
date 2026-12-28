@@ -67,8 +67,9 @@ npm run test:release-packages                     # 全量包测试
 `exports` 映射（深层导入受限，属破坏性变更，随 patch 一并发布）、12-07 chain-eth `files`
 只保留 `test/helpers`。未改动版本的三包由 CI 按「已存在，跳过」处理。
 
-`aegis-agent-payment-scan@0.1.0` **不在本轮发布序列**：`npm-publish.yml` 的 publish 循环
-尚未包含 `packages/agent-payment-scan`，且新包需要先在 npmjs.com 配置 Trusted Publisher。
+`aegis-agent-payment-scan@0.1.0` **未随本轮发布**：已加入 `npm-publish.yml` 的 publish 循环，
+但 npm 的 OIDC 不能创建尚不存在的包——需先手工首发 0.1.0（npm 登录 + 2FA），再在 npmjs.com
+配置 Trusted Publisher，之后的版本由 CI 发布。
 
 `release:check-deps` 会按上表顺序核对：依赖指向未发布版本时直接 FAIL，阻止进入 publish。
 

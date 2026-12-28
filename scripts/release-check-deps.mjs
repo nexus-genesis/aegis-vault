@@ -45,6 +45,7 @@ const ORDER = [
   'packages/registry-8004',
   'packages/agent-keys-cli',
   'packages/agent-keys-mcp',
+  'packages/agent-payment-scan',
 ];
 
 // ^A.B.C 的区间判定（0.x 语义：^0.2.2 = >=0.2.2 <0.3.0）。内部依赖只用 caret。
