@@ -7,13 +7,15 @@
 |---|---|---|---|---|---|
 | 2026-12-13 | Octodamus (`Octodamus/octodamus-core`) | issue | [#9](https://github.com/Octodamus/octodamus-core/issues/9) | 待回复 | 提议在 x402 支付步骤前加授权快照；已附 `examples/octodamus-guardrail`；给出三种低摩擦退出选项（落库 / 移植 Python / 仅外部引用） |
 | 2026-12-13 | JarvisClaw (`api-jarvisclaw/agent-intent-protocol`) | issue | [#2](https://github.com/api-jarvisclaw/agent-intent-protocol/issues/2) | 待回复 | 先承认其 `spend.ts` 两道门控与 `aip_execute_with_budget`，再把诉求收窄为「把门控绑定到可验证 mandate」；附 INV-005/INV-007 链上 typed revert 的 CI 证据 |
+| 2026-12-29 | Internet Court (`internet-court/internet-court-skill`) | issue | [#51](https://github.com/internet-court/internet-court-skill/issues/51) | 待回复 | 提议 layer 4/6 的授权证据连接器：签名授权快照作为争议证据包的一半；给「integrations/ 连接器」与「vendored + skills-lock 流程」两种落点 |
+| 2026-12-29 | qntx/openai (`qntx/openai`) | issue | [#174](https://github.com/qntx/openai/issues/174) | 待回复 | 用其已有的预构建 `x402Client` + `onBeforePaymentCreation` 展示日限额 / HOLD / 签名快照；明示不改核心 API、不加运行时依赖 |
 
 ## 待办外呼（按可触达性排序）
 
 | 目标 | 渠道 | 草稿 | 状态 |
 |---|---|---|---|
-| Internet Court (`internet-court/internet-court-skill`) | GitHub issue | [internet-court.md](pr-drafts/internet-court.md) | **草稿就绪，待确认**（建议优先） |
-| qntx/openai (`qntx/openai`) | GitHub issue | [qntx-openai.md](pr-drafts/qntx-openai.md) | **草稿就绪，待确认** |
+| Internet Court (`internet-court/internet-court-skill`) | GitHub issue | [internet-court.md](pr-drafts/internet-court.md) | ✅ 已发 [#51](https://github.com/internet-court/internet-court-skill/issues/51)（2026-12-29） |
+| qntx/openai (`qntx/openai`) | GitHub issue | [qntx-openai.md](pr-drafts/qntx-openai.md) | ✅ 已发 [#174](https://github.com/qntx/openai/issues/174)（2026-12-29） |
 | ActionBoundary (`hugoii/llm-agent-audit`) | 邮件 `jiahao@actionboundary.dev` | [actionboundary-email.md](messages/actionboundary-email.md) | 待人工发送 |
 | AI Rook (`Ai-Rook/agentic-escrow`) | GitHub issue | [airook.md](pr-drafts/airook.md) | 草稿就绪；**2026-12-28 暂停发送**（旧名单整体暂停，见下） |
 | Stratalize | 邮件 `security@stratalize.com` | [stratalize-email.md](messages/stratalize-email.md) | **暂停发送** |
@@ -47,7 +49,7 @@
 
 ## 指标
 
-- 外呼总数：2
+- 外呼总数：4
 - 回复数：0
 - 进入技术讨论：0
 - 合并/接受：0

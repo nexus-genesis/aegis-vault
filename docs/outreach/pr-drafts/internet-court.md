@@ -1,6 +1,6 @@
 # Issue 草稿 — Internet Court
 
-**状态**：待确认（未提交）
+**状态**：已提交（2026-12-29）
 **目标仓库**：`internet-court/internet-court-skill`（7,395 stars，2026-12-25 活跃，consortium-backed）
 **依据**（2026-12-29 抓取）：
 - 仓库定位是 agent-to-agent commerce 的 trust layer，按 6 层组织（layer 4 支付/托管、layer 6 验证/争议）。

@@ -1,6 +1,6 @@
 # Issue 草稿 — qntx/openai
 
-**状态**：待确认（未提交）
+**状态**：已提交（2026-12-29）
 **目标仓库**：`qntx/openai`（MIT，TypeScript，2026-12-23 活跃，262 stars）
 **依据**（2026-12-29 抓取）：
 - `X402OpenAI` 接受 `spendControls`（来自 `@x402/core`，默认 `$1`/笔上限、允许资产）与预构建 `x402Client`；`policies` 只做网络/方案偏好。
