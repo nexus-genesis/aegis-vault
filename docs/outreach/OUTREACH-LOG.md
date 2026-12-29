@@ -12,6 +12,9 @@
 
 | 目标 | 渠道 | 草稿 | 状态 |
 |---|---|---|---|
+| Internet Court (`internet-court/internet-court-skill`) | GitHub issue | [internet-court.md](pr-drafts/internet-court.md) | **草稿就绪，待确认**（建议优先） |
+| qntx/openai (`qntx/openai`) | GitHub issue | [qntx-openai.md](pr-drafts/qntx-openai.md) | **草稿就绪，待确认** |
+| ActionBoundary (`hugoii/llm-agent-audit`) | 邮件 `jiahao@actionboundary.dev` | [actionboundary-email.md](messages/actionboundary-email.md) | 待人工发送 |
 | AI Rook (`Ai-Rook/agentic-escrow`) | GitHub issue | [airook.md](pr-drafts/airook.md) | 草稿就绪；**2026-12-28 暂停发送**（旧名单整体暂停，见下） |
 | Stratalize | 邮件 `security@stratalize.com` | [stratalize-email.md](messages/stratalize-email.md) | **暂停发送** |
 | LogicNodes | 邮件 `denneyconner5@gmail.com` | [logicnodes-email.md](messages/logicnodes-email.md) | **暂停发送** |
@@ -32,6 +35,15 @@
   - `x402-foundation/x402`（官方协议仓库；2026-12-27 活跃，适合示例/讨论而非销售）
   - `Merit-Systems/x402scan`、`solana-foundation/pay`（生态目录/软护栏方向）
 - 注意：官方 `@x402/core` 客户端已内置基础 `spendControls`（单笔 `maxAmountPerPayment`、允许资产），对外表述不能只讲「单笔限额」，应聚焦日累计、人工审批/HOLD、可验证授权快照、链上强制。
+
+## 2026-12-29 代码复核与首批草稿
+
+- **vAPI / ClawRouter 已排除首批**：两者代码都已有成熟 spend controls（vAPI：per-call/task/day caps、spend ledger、receipts、authorization state、ceiling；ClawRouter：per-request/hourly/daily/session caps、payee/network/asset allowlists、并发预留）。再推「加限额」是重复功能；除非能证明「可移植签名证据 / 链上强制」是它们具体缺口，否则不联系。
+- **新首批目标（已读代码/文档后起草）**：
+  - `internet-court/internet-court-skill`（7,395 stars，12-25 活跃）：layer 4/6 缺「谁授权 agent 付这笔钱、上限多少」的可移植证据；仓库接受第三方 skill PR（#47/#48）。草稿：[internet-court.md](pr-drafts/internet-court.md)
+  - `qntx/openai`（262 stars，12-23 活跃）：只有官方单笔 `spendControls`，无日累计/审批/签名回执；已暴露预构建 `x402Client`，可零 API 改动加示例。草稿：[qntx-openai.md](pr-drafts/qntx-openai.md)
+  - ActionBoundary（`hugoii/llm-agent-audit`，63 stars，12-26 活跃）：做 agent 授权/审批证据审查，与我们的签名快照互补。邮件草稿：[actionboundary-email.md](messages/actionboundary-email.md)
+- **候选池（待看）**：`escro-ai/escro.ai`（Solana escrow，46 stars，12-26）、`Pactwright/Pactwright-Kit`（Stellar escrow/refunds，26 stars，12-28）、`affinidi-ai/agent-gateway`（agent proxy/policy，21 stars，12-29）、`solana-foundation/pay`（1,816 stars，12-24）、`x402-foundation/x402`（6,892 stars，12-29，官方仓库）。
 
 ## 指标
 
