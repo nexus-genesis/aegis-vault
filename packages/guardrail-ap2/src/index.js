@@ -59,6 +59,105 @@ export function mandatePayloadHash(mandate) {
   return keccak256(toUtf8Bytes(canonicalize({ ...rest, aegis: aegisRest })));
 }
 
+// ─── P0-1: exact atomic amounts + snapshot binding ───────────────────────
+//
+// Every monetary value is an integer in the asset's smallest unit. Strings
+// and bigints are accepted; JS floats are rejected outright so a decimal
+// amount can never be silently rounded into something payable.
+function atomicAmount(value, label) {
+  if (typeof value === 'bigint') {
+    if (value < 0n) throw new TypeError(`${label} must be non-negative`);
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new TypeError(`${label} must be a non-negative integer in atomic units (floats are rejected)`);
+    }
+    return BigInt(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    return BigInt(value);
+  }
+  throw new TypeError(`${label} must be an integer string, safe integer, or bigint in atomic units`);
+}
+
+function atomicAmountString(value, label) {
+  return atomicAmount(value, label).toString();
+}
+
+/**
+ * Compare the payable fields inside a mandate with the authorization snapshot.
+ * Returned as a list so the construction path can throw and the verification
+ * path can report every mismatch in one pass.
+ */
+function mandateSnapshotErrors(mandate, snapshot) {
+  const errors = [];
+  let expectedAmount;
+  try {
+    expectedAmount = atomicAmountString(snapshot.amount, 'snapshot.amount');
+  } catch (err) {
+    return [`snapshot.amount invalid: ${err.message}`];
+  }
+
+  if (mandate?.payment_mandate) {
+    const details = mandate.payment_mandate.payment_details;
+    if (!details || typeof details !== 'object') {
+      errors.push('payment_mandate.payment_details missing');
+    } else {
+      try {
+        const actualTotal = atomicAmountString(details.total, 'payment_details.total');
+        if (actualTotal !== expectedAmount) {
+          errors.push(`payment_details.total "${details.total}" does not match snapshot.amount "${expectedAmount}"`);
+        }
+      } catch (err) {
+        errors.push(`payment_details.total invalid: ${err.message}`);
+      }
+      if (details.currency !== snapshot.asset) {
+        errors.push(`payment_details.currency "${details.currency}" does not match snapshot.asset "${snapshot.asset}"`);
+      }
+      if (details.recipient !== snapshot.payTo) {
+        errors.push(`payment_details.recipient "${details.recipient}" does not match snapshot.payTo "${snapshot.payTo}"`);
+      }
+      const expectedChain = snapshot.chain ?? null;
+      const actualChain = details.chain ?? null;
+      if (actualChain !== expectedChain) {
+        errors.push(`payment_details.chain "${actualChain}" does not match snapshot.chain "${expectedChain}"`);
+      }
+    }
+  }
+
+  if (mandate?.checkout) {
+    const checkout = mandate.checkout;
+    let total;
+    try {
+      total = atomicAmountString(checkout.total, 'checkout.total');
+      if (total !== expectedAmount) {
+        errors.push(`checkout.total "${checkout.total}" does not match snapshot.amount "${expectedAmount}"`);
+      }
+    } catch (err) {
+      errors.push(`checkout.total invalid: ${err.message}`);
+    }
+    if (Array.isArray(checkout.contents) && checkout.contents.length > 0 && total !== undefined) {
+      let sum = 0n;
+      let valid = true;
+      for (const item of checkout.contents) {
+        try {
+          sum += atomicAmount(item?.price, 'checkout.contents[].price');
+        } catch (err) {
+          errors.push(`checkout.contents price invalid: ${err.message}`);
+          valid = false;
+          break;
+        }
+      }
+      if (valid && sum.toString() !== total) {
+        errors.push(`checkout.contents sum ${sum} does not equal checkout.total ${total}`);
+      }
+    }
+  }
+
+  return errors;
+}
+
 // ─── Pluggable per-spec-version serializers ──────────────────────────────
 //
 // The only module that knows AP2 field names. Provisional per AP2 v0.2
@@ -67,24 +166,40 @@ export function mandatePayloadHash(mandate) {
 
 const SERIALIZERS = {
   'ap2-v0.2': {
-    checkout: (snapshot, ctx) => ({
-      checkout: {
-        id: ctx.checkoutId ?? snapshot.requestId ?? null,
-        contents: (ctx.contents ?? []).map((c) => ({
-          id: c.id ?? null,
-          label: c.label ?? null,
-          price: String(c.price)
-        })),
-        total: String(ctx.total ?? snapshot.amount)
-      },
-      merchant_origin: ctx.merchantOrigin ?? null,
-      aegis: aegisBinding(snapshot, ctx)
-    }),
+    checkout: (snapshot, ctx) => {
+      const total = atomicAmountString(snapshot.amount, 'snapshot.amount');
+      if (ctx.total !== undefined) {
+        const requested = atomicAmountString(ctx.total, 'ctx.total');
+        if (requested !== total) {
+          throw new Error(`ctx.total ${requested} does not match authorized snapshot.amount ${total} (fail-closed)`);
+        }
+      }
+      const contents = (ctx.contents ?? []).map((c) => ({
+        id: c.id ?? null,
+        label: c.label ?? null,
+        price: atomicAmountString(c.price, 'contents[].price')
+      }));
+      if (contents.length > 0) {
+        const sum = contents.reduce((acc, item) => acc + BigInt(item.price), 0n);
+        if (sum !== BigInt(total)) {
+          throw new Error(`checkout contents sum ${sum} does not equal authorized snapshot.amount ${total} (fail-closed)`);
+        }
+      }
+      return {
+        checkout: {
+          id: ctx.checkoutId ?? snapshot.requestId ?? null,
+          contents,
+          total
+        },
+        merchant_origin: ctx.merchantOrigin ?? null,
+        aegis: aegisBinding(snapshot, ctx)
+      };
+    },
     payment: (snapshot, ctx) => ({
       payment_mandate: {
         payment_mandate_id: ctx.paymentMandateId ?? snapshot.requestId ?? null,
         payment_details: {
-          total: String(snapshot.amount),
+          total: atomicAmountString(snapshot.amount, 'snapshot.amount'),
           currency: snapshot.asset,
           recipient: snapshot.payTo,
           chain: snapshot.chain ?? null
@@ -170,6 +285,12 @@ export function createAp2MandateBuilder({ sign, verify, specVersion = 'ap2-v0.2'
   async function bind(kind, snapshot, ctx) {
     assertBindAllowed(snapshot);
     const mandate = serializer[kind](snapshot, ctx ?? {});
+    // P0-1: never co-sign a mandate whose payable fields disagree with the
+    // authorization snapshot, even if a custom serializer produced them.
+    const mismatches = mandateSnapshotErrors(mandate, snapshot);
+    if (mismatches.length > 0) {
+      throw new Error(`mandate does not match authorized snapshot: ${mismatches.join('; ')} (fail-closed)`);
+    }
     // The binding layer is serializer-independent: custom serializers map
     // AP2 fields, aegis always injects its own binding + cosignature.
     mandate.aegis = mandate.aegis ?? aegisBinding(snapshot, ctx);
@@ -229,6 +350,9 @@ export function createAp2MandateBuilder({ sign, verify, specVersion = 'ap2-v0.2'
       if (snap.expiresAt != null && Number(snap.expiresAt) <= Date.now()) {
         errors.push('snapshot expired');
       }
+      // P0-1: verify-stage re-check — a valid cosignature is not enough if
+      // the mandate's payable fields differ from the authorization snapshot.
+      errors.push(...mandateSnapshotErrors(mandate, snap));
     }
     // Optional: the caller presents the Spend Mandate it believes authorized
     // this decision. Requiring the binding here is what turns "the guardrail

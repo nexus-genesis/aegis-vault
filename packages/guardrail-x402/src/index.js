@@ -173,6 +173,71 @@ function canonicalize(obj) {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalize(obj[k])}`).join(',')}}`;
 }
 
+// ─── P0-2: bind an authorization snapshot to the actual settlement ────────
+//
+// A signed snapshot only proves "the guardrail allowed THIS payment at some
+// point". It says nothing about the settlement request a resource server or
+// relayer actually executes. These helpers compare every security-relevant
+// field before money can move; any mismatch is fail-closed.
+
+function atomicAmount(value, label) {
+  if (typeof value === 'bigint') {
+    if (value < 0n) throw new TypeError(`${label} must be non-negative`);
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new TypeError(`${label} must be a non-negative integer in atomic units (floats are rejected)`);
+    }
+    return BigInt(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) return BigInt(value);
+  throw new TypeError(`${label} must be an integer string, safe integer, or bigint in atomic units`);
+}
+
+function compareBindingFields(snapshot, candidate) {
+  const errors = [];
+  try {
+    const expected = atomicAmount(snapshot.amount, 'snapshot.amount');
+    const actual = atomicAmount(candidate.amount, 'amount');
+    if (actual !== expected) {
+      errors.push(`amount "${candidate.amount}" does not match snapshot.amount "${snapshot.amount}"`);
+    }
+  } catch (err) {
+    errors.push(`amount invalid: ${err.message}`);
+  }
+  if (candidate.asset !== snapshot.asset) {
+    errors.push(`asset "${candidate.asset}" does not match snapshot.asset "${snapshot.asset}"`);
+  }
+  if (candidate.payTo !== snapshot.payTo) {
+    errors.push(`payTo "${candidate.payTo}" does not match snapshot.payTo "${snapshot.payTo}"`);
+  }
+  if ((candidate.chain ?? null) !== (snapshot.chain ?? null)) {
+    errors.push(`chain "${candidate.chain ?? null}" does not match snapshot.chain "${snapshot.chain ?? null}"`);
+  }
+  if ((candidate.purpose ?? null) !== (snapshot.purpose ?? null)) {
+    errors.push(`purpose "${candidate.purpose ?? null}" does not match snapshot.purpose "${snapshot.purpose ?? null}"`);
+  }
+  if ((candidate.requestId ?? null) !== (snapshot.requestId ?? null)) {
+    errors.push(`requestId "${candidate.requestId ?? null}" does not match snapshot.requestId "${snapshot.requestId ?? null}"`);
+  }
+  return errors;
+}
+
+function settlementBindingErrors(snapshot, settlement) {
+  const errors = compareBindingFields(snapshot, settlement);
+  if (settlement.agentId !== snapshot.agentId) {
+    errors.push(`agentId "${settlement.agentId}" does not match snapshot.agentId "${snapshot.agentId}"`);
+  }
+  if (settlement.nonce !== snapshot.nonce) {
+    errors.push(`nonce "${settlement.nonce}" does not match snapshot.nonce "${snapshot.nonce}"`);
+  }
+  if (settlement.expiresAt !== undefined && Number(settlement.expiresAt) !== Number(snapshot.expiresAt)) {
+    errors.push(`expiresAt "${settlement.expiresAt}" does not match snapshot.expiresAt "${snapshot.expiresAt}"`);
+  }
+  return errors;
+}
+
 /**
  * Create an x402 payment guardrail.
  *
@@ -374,6 +439,17 @@ export function withGuardrail(guardrail, doPayment) {
     if (evaluation.decision !== DECISIONS.ALLOW) {
       return { allowed: false, evaluation };
     }
+    // P0-2: the payment object can be mutated while evaluatePayment() awaits
+    // an async signer. Re-check it against the authorized snapshot before it
+    // is handed to doPayment — a mismatch must never reach settlement.
+    const mismatches = compareBindingFields(evaluation.snapshot, payment ?? {});
+    if (mismatches.length > 0) {
+      return {
+        allowed: false,
+        evaluation,
+        reason: `payment does not match authorization snapshot: ${mismatches.join('; ')} (fail-closed)`
+      };
+    }
     const response = await doPayment({ ...payment, authorization: evaluation.snapshot, signature: evaluation.signature });
     return { allowed: true, evaluation, response };
   };
@@ -453,6 +529,76 @@ export async function verifySnapshot(snapshot, options = {}) {
   return { valid: true, snapshot, preimage };
 }
 
+/**
+ * P0-2: verify that an actual settlement request matches the signed x402
+ * authorization snapshot, field by field.
+ *
+ * This is the entry a resource server / relayer / audit chain must call before
+ * honouring a snapshot. It checks:
+ *   - snapshot validity (decision, expiry, signature) WITHOUT consuming the
+ *     nonce first, so a malformed settlement cannot burn a legitimate nonce;
+ *   - every settlement field bound to the authorization (agentId, amount,
+ *     asset, payTo, chain, purpose, requestId, nonce, optional expiresAt);
+ *   - replay protection via the nonce registry, consumed only AFTER all field
+ *     checks pass.
+ *
+ * Fail-closed: any missing or mismatched field returns {valid:false, reason}.
+ *
+ * @param {object} snapshot snapshot returned by evaluatePayment()
+ * @param {object} settlement actual settlement request fields
+ * @param {object} options
+ * @param {function} options.verify `async (preimageString, signature) => boolean`
+ * @param {object} [options.nonceRegistry] `{ consume, has }` shared replay store
+ * @param {boolean} [options.consumeNonce=true] consume the nonce on success
+ * @param {number} [options.now=Date.now()] injectable clock
+ * @returns {Promise<{valid:boolean, reason?:string, snapshot?:object, preimage?:string, settlement?:object}>}
+ */
+export async function verifySettlement(snapshot, settlement, options = {}) {
+  const { verify, nonceRegistry, consumeNonce = true, now = Date.now() } = options;
+  if (typeof verify !== 'function') {
+    throw new TypeError('verify(preimage, signature) callback is required');
+  }
+  if (!settlement || typeof settlement !== 'object' || Array.isArray(settlement)) {
+    return { valid: false, reason: 'malformed settlement' };
+  }
+
+  // Validate snapshot signature/expiry/decision without consuming the nonce.
+  const snapshotResult = await verifySnapshot(snapshot, {
+    verify,
+    nonceRegistry,
+    consumeNonce: false,
+    now
+  });
+  if (!snapshotResult.valid) {
+    return { valid: false, reason: `snapshot invalid: ${snapshotResult.reason}` };
+  }
+
+  const mismatches = settlementBindingErrors(snapshot, settlement);
+  if (mismatches.length > 0) {
+    return {
+      valid: false,
+      reason: `settlement does not match authorization snapshot: ${mismatches.join('; ')}`
+    };
+  }
+
+  if (consumeNonce) {
+    if (typeof nonceRegistry !== 'object' || nonceRegistry === null || typeof nonceRegistry.consume !== 'function') {
+      return { valid: false, reason: 'nonce registry required for replay protection (fail-closed)' };
+    }
+    let fresh;
+    try {
+      fresh = await nonceRegistry.consume(snapshot.nonce, snapshot.expiresAt);
+    } catch (err) {
+      return { valid: false, reason: `nonce registry error: ${err.message} (fail-closed)` };
+    }
+    if (!fresh) {
+      return { valid: false, reason: `snapshot nonce ${snapshot.nonce} already consumed (replay denied)` };
+    }
+  }
+
+  return { valid: true, snapshot, settlement, preimage: snapshotResult.preimage };
+}
+
 export default {
   GUARDRAIL_VERSION,
   DECISIONS,
@@ -460,5 +606,6 @@ export default {
   createInMemorySpendLedger,
   createInMemoryNonceRegistry,
   verifySnapshot,
+  verifySettlement,
   withGuardrail
 };
