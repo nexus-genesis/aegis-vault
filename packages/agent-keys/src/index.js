@@ -28,6 +28,12 @@ export {
   redactSignerSecrets
 } from './signer.js';
 export {
+  createExternalSigner,
+  createHttpProvider,
+  ExternalSignerHandle,
+  EXTERNAL_SIGNER_SECURITY_MODEL
+} from './external-signer.js';
+export {
   bindMasterKey,
   buildBindMasterKeyTransaction,
   masterKeyFingerprint

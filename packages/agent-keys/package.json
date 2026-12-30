@@ -17,6 +17,7 @@
     "./secure": "./src/secure.js",
     "./session": "./src/session.js",
     "./signer": "./src/signer.js",
+    "./external-signer": "./src/external-signer.js",
     "./bindMasterKey": "./src/bindMasterKey.js"
   },
   "files": [

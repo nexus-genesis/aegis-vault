@@ -1,4 +1,4 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~6 补充）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~7 补充）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`（本地提交；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交）
@@ -28,7 +28,7 @@
 | P0-1 | AP2 Mandate 金额/币种/资产/收款人/链未绑定授权快照 | **TESTED**（Node 攻击测试通过；未做外部安全评审） | `packages/guardrail-ap2/src/index.js` | `guardrail-ap2/test/security-attack.test.js`（10）+ 既有 13 |
 | P0-2 | x402 授权快照与实际结算请求未绑定；签名窗口篡改；重放 | **TESTED** | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-attack.test.js`（15） |
 | P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失、多实例共享 | **TESTED**（含 SQLite 多进程共享账本适配器） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11）、`security-shared-ledger.test.js`（5） |
-| P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程 | **TESTED**（父进程完全失陷 **NOT ADDRESSED**） | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4） |
+| P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程；父进程持有 envelope+password；无 KMS/HSM | **TESTED（本地）**；任务 7 新增外部 KMS/HSM 签名适配器 + HTTP provider（无 envelope/password/私钥入进程，mock 远程 signer 验证）；父进程完全失陷对本地 `spawnSigner` 仍 **NOT ADDRESSED**；真实 KMS/HSM 未接入 | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `external-signer.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4）、`security-external-signer.test.js`（8） |
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
@@ -112,6 +112,17 @@
   - **信任边界**：MCP server 仍是受信运维通道（能调用工具的客户端即可触发服务端持有的 owner/emergency 签名）；未新增独立调用方认证/二次审批，属于后续生产化改进项。
 - **测试**：新增 `mcp-server/test/mcp-smart-account-brakes.test.js` **7 个用例**：工具注册；错误角色 key 广播前拒绝（链上未 frozen）；emergency freeze 成功 + 链上 `frozen=true` + 审计完成事件 + owner 立即 unfreeze 返回 `CooldownActive` + 错角色 owner key 拒绝；owner revoke 链上 `sessions[sessionId].revoked=true` + 完成审计；emergency revoke 成功；审计不可用（`AUDIT_REQUIRE_DURABLE=1` 无 `AUDIT_LOG_FILE`）时广播前拒绝且未 frozen；`serializeEntry` 持久化 revoked 元数据。`mcp-server` 全量 **289/289 pass**，根 Node 全量 **842/842 pass**（任务 6 后实测）。
 
+#### 任务 7 补充：外部 KMS/HSM 签名适配器与去父进程口令路径（P1-1，部分缓解）
+
+- **修改前**：仅本地 `spawnSigner` 路径，父进程在初始化 IPC 中发送密文 `envelope` + 明文 `password`；无任何 KMS/HSM 适配接口，父进程完全失陷可离线解密。
+- **修改后**（`packages/agent-keys/src/external-signer.js`、`src/index.js`、`package.json` 新增 `./external-signer` 导出）：
+  - `createExternalSigner({ provider, keyId, publicKey, address?, policy?, timeoutMs? })` 返回 `ExternalSignerHandle`：**不接收 envelope/password，不持有私钥**；只把精确 UTF-8 `message` 发给外部 provider 做 ML-DSA-44 签名，并在本地用公钥验签（长度/无效签名/错密钥均 fail-closed）。
+  - `createHttpProvider({ url, token, keyId, headers?, timeoutMs?, fetchImpl? })`：定义远程 KMS/HSM 网关 HTTP 协议（POST JSON `operation/keyId/scheme/message` → `{signature}`），强制 `https://`（仅 localhost/127.0.0.1 允许 http 供本地测试），Bearer token、超时、HTTP 错误处理，错误信息不回显 token。
+  - 通道守卫与本地 worker 对齐：`signMessage` 拒绝 hash-shaped 与 `agent_asset_intent` JSON；`signIntent` 金额取自被签 payload；`sign()`/`signIntent()` 可选客户端策略（`checkSpendAllowedTiered`）用于纵深防御（文档明示：父进程失陷可绕过客户端策略，真实授权依赖 provider 侧 IAM/密钥策略与链上校验）。
+  - `EXTERNAL_SIGNER_SECURITY_MODEL` 机器可读声明：`keyMaterialInProcess:false`、`requiresEnvelopeOrPassword:false`、`parentCompromiseConfidentiality:'depends-on-provider-auth-and-key-policy'`、`localWorkerParentCompromise:'not-addressed'`。
+  - **诚实边界**：仅用本地 mock remote signer 验证适配器与协议，**未接入真实云 KMS/HSM/PKCS#11 设备，未做生产 IAM/密钥策略/TLS-mTLS/监控/凭据轮换**；父进程若持有有效 provider 凭据仍可在 provider 策略范围内请求签名；本地 `spawnSigner` 仍在且对父进程完全失陷 **NOT ADDRESSED**；R-P1-1 仍打开。
+- **测试**：`packages/agent-keys/test/security-external-signer.test.js` **8/8 pass**（模型声明；无 envelope/password/privateKey 的 handle/签名与请求体检查；signMessage 拒绝 hash-shaped/asset-intent 且不调用 provider；signIntent 金额绑定与策略超限/缺金额；sign() 策略；错密钥签名拒绝；HTTP TLS 边界/401 不泄露 token/超时；close 后拒绝）。`packages/agent-keys` 全量 **184/184 pass**；根 Node 全量 **850/850 pass**（任务 7 后实测）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -156,5 +167,5 @@
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 6 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 7 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

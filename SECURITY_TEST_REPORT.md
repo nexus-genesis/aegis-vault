@@ -10,7 +10,7 @@
 |---|---:|---:|---:|---:|---:|
 | `aegis-guardrail-ap2` | 13 | 10（P0-1） | 23 | 23 | 0 |
 | `aegis-guardrail-x402` | 30 | 35（P0-2 15 + P0-3 11 + P1-3 4 + 任务2 5） | 65 | 65 | 0 |
-| `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
+| `aegis-vault`（agent-keys） | 172 | 12（P1-1 4 + 任务7 8） | 184 | 184 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
 | `aegis-chain-eth` | 92 | 16（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5） | 108 | 108 | 0 |
 | `mcp-server` 审计/轮转子集 | 48 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 74 | 74 | 0 |
@@ -25,6 +25,7 @@
 - **任务 4（2026-12-30）**：PQC 根身份方案 B——独立 `RootIdentityRegistry` 合约 11 个测试 + `root-identity.js` 链下记录/验签 5 个测试；Solidity 全量 **108/108 pass**，root Node 全量 **835/835 pass**（chain-eth 108、mcp-server 282）。
 - **任务 5（2026-12-30）**：Solana `aegis-guard` Program/PDA 源码 + Rust 单元测试 **23/23 pass**（19 policy + 3 instruction + `test_id`；`cargo test` 使用临时 MSYS2 MinGW + Rust GNU 工具链）；**未**构建 SBF、**未**运行 Solana runtime/validator 端到端测试、**未**部署；`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`（新增 `programSource`/`programDeployed:false`），Node 回归仍 **835/835**（chain-sol 7/7）。
 - **任务 6（2026-12-30）**：MCP 刹车工具入口 `smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze`，owner/emergency 角色签名校验、审计广播前 fail-closed、`CooldownActive` 透传、会话 revoked 元数据持久化；新增 `mcp-smart-account-brakes.test.js` **7 个用例**；`mcp-server` 全量 **289/289 pass**，root Node 全量 **842/842 pass**。
+- **任务 7（2026-12-30）**：外部 KMS/HSM 签名适配器 `external-signer.js`（无 envelope/password/私钥入进程、HTTP provider TLS/token、签名本地验签 fail-closed、通道守卫）+ **8 个 mock 测试**；`packages/agent-keys` 全量 **184/184 pass**，root Node 全量 **850/850 pass**；仅 mock provider，未接真实 KMS/HSM，本地 `spawnSigner` 父进程失陷仍 NOT ADDRESSED。备注：全量回归首次运行遇到既有 `guardrail-x402` 共享 SQLite 并发打开偶发 `database is locked`（fail-closed 抛错，1/65 失败）；立即重跑该包 **65/65**、随后根全量 **850/850 pass**，本轮未改动该无关模块。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -118,6 +119,7 @@ node scripts/check-guardrail-examples.mjs
 |---|---|---|
 | P1-1 威胁模型 | `SIGNER_SECURITY_MODEL` 标记父进程失陷为 `not-addressed`、`kmsBacked:false`；源码不再出现 "Addressed: Parent process fully compromised" | PASS（4/4） |
 | P1-1 防泄漏 | 密码/长 hex 脱敏；错误 init 不回显密码；失败时杀死 worker 不留孤儿 | PASS |
+| P1-1 外部 KMS/HSM 适配（任务 7） | `external-signer.js`：无 envelope/password/privateKey 的 handle；mock remote signer 签发并本地 ML-DSA 验签；signMessage 拒绝 hash/asset-intent；signIntent 金额绑定与策略 fail-closed；错密钥拒绝；HTTP TLS 边界/401 不泄露 token/超时；close 拒绝 | PASS（`security-external-signer.test.js` 8/8）；仅 mock provider，未接真实 KMS/HSM，R-P1-1 仍打开 |
 | P1-2 PQC 身份（任务 4） | 链下 `RootIdentityRecord` ML-DSA 签名/验签（字段篡改/时间窗/supersedes/派生地址一致）5 用例；独立 `RootIdentityRegistry` 注册/轮换/撤销/权限/时间窗 11 用例；不改 `SmartAccount`；链上不验 ML-DSA、受信 `registryKey` | PASS（chain-eth `security-root-identity.test.js` 5/5 + Solidity `RootIdentityRegistryTest` 11/11）；诚实边界见评估文档 §5.3 |
 | P1-3 空白白名单 | guardrail-x402：未配置(requireScoping)拒绝、`[]`拒绝、`['*']`开放、显式白名单；chain-eth：缺失/空数组拒绝、`['*']`开放、显式白名单 | PASS（guardrail 4 + chain-eth 4） |
 | P1-3 Solidity | `_inList/_inAddressList` 空数组拒绝、字符串/地址维度 `*` 显式开放 | PASS（`WhitelistFailClosedTest` 3/3，全套合约 97/97） |
@@ -163,7 +165,7 @@ mcp-server audit/rotation subset + brakes: tests 85, pass 85, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + mcp-smart-account-brakes 7 + metrics-sprint7 11）
 mcp-server full: tests 289, pass 289, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 842, pass 842, fail 0
+root npm test 汇总: tests 850, pass 850, fail 0
 contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 108, pass 108, fail 0
   （AuditAnchor 7 + IntentVerifier 8 + RootIdentityRegistry 11 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 contracts/solana/aegis-guard (cargo test, GNU target + MSYS2 gcc): tests 23, pass 23, fail 0

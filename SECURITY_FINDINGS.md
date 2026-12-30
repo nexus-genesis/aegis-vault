@@ -189,11 +189,15 @@
   - `packages/agent-keys/test/security-signer-trust.test.js`（4 个用例）
 
 - **测试结果**
-  - `packages/agent-keys` 测试：**176 tests，176 pass，0 fail**（npm test）。
+  - `packages/agent-keys` 测试：**184 tests，184 pass，0 fail**（npm test；任务 7 后）。
 
-- **残余风险（必须如实标注）**
-  - **验收标准未满足**：即使父进程被完全控制仍能恢复私钥（密码和 envelope 由父进程提供给 worker）。当前架构无法实现该标准，已明确标为已知风险，不再声称已隔离。
-  - 未接入 KMS/HSM；物理攻击、worker 进程本身失陷、JS 字符串无法可靠清零仍未覆盖。若需抵御父进程失陷，必须迁移到独立认证 KMS/HSM。
+- **任务 7 补充（外部 KMS/HSM 签名适配器 + 去掉 envelope/password 的签名路径）**
+  - 新增 `packages/agent-keys/src/external-signer.js`：`createExternalSigner({ provider, keyId, publicKey, address?, policy?, timeoutMs? })` / `ExternalSignerHandle` / `createHttpProvider({ url, token, keyId, ... })` / `EXTERNAL_SIGNER_SECURITY_MODEL`。
+  - 该路径**不接收 envelope/password、不持有私钥**：只向外部 provider 请求对精确 UTF-8 消息的 ML-DSA-44 签名；返回签名先在本地用 ML-DSA 公钥验签，失败/长度错误/错密钥一律 fail-closed。沿用 `sign()` / `signIntent()` / `signMessage()` 通道：hash-shaped 与 `agent_asset_intent` 不能走 `signMessage`；`signIntent` 的金额取自被签 payload；可选 `policy` 为客户端纵深防御（非信任边界，父进程失陷可绕过，真实授权需 provider 侧策略/链上校验）。
+  - HTTP provider 强制 `https://`（仅 localhost/127.0.0.1 允许 `http://` 供本地测试），支持 Bearer token，错误信息不泄露 token，带超时与失败状态处理；请求体只含 `operation/keyId/scheme/message`，不含私钥/密码/envelope。
+  - 机器可读 `EXTERNAL_SIGNER_SECURITY_MODEL`：`keyMaterialInProcess:false`、`requiresEnvelopeOrPassword:false`、`parentCompromiseConfidentiality:'depends-on-provider-auth-and-key-policy'`、`localWorkerParentCompromise:'not-addressed'`。
+  - **测试**：`packages/agent-keys/test/security-external-signer.test.js` **8 个用例**（模型声明；无 envelope/password/privateKey 的 handle 与 hash 签名、请求体检查；signMessage 拒绝 hash-shaped/asset-intent 且不调用 provider；signIntent 金额绑定与策略超限/缺金额 fail-closed；sign() 策略缺金额/超限拒绝；错密钥签名拒绝；HTTP TLS 边界/401 不泄露 token/超时；close 后拒绝签名）。`packages/agent-keys` **184/184 pass**。
+  - **残余风险（仍未关闭 R-P1-1）**：仅用本地 mock remote signer 验证适配器与协议；**未接入真实 KMS/HSM/PKCS#11 设备，未配置生产 IAM/密钥策略/TLS-mTLS/监控/凭据轮换**；父进程若持有有效 provider 凭据仍可在 provider 策略范围内请求签名（需要 provider 侧审批/速率/策略控制）；本地 `spawnSigner` 仍传 envelope+password，对父进程完全失陷仍为 **NOT ADDRESSED**。
 
 ---
 
