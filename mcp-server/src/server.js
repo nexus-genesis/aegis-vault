@@ -65,6 +65,7 @@ import {
 import {
   recordAudit,
   listAudit,
+  assertAuditWritable,
   __resetAuditForTest,
 } from './audit-log.js';
 import {
@@ -844,6 +845,13 @@ async function handleSmartAccountSetup(args) {
 
   const deployer = ownerKey.connect(env.provider);
 
+  // P1-5 fail-closed：关键授权操作（部署/会话注册）产生副作用前确认审计可写。
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return { content: [{ type: 'text', text: JSON.stringify({ success: false, error: err.code || 'AUDIT_WRITE_FAILED', reason: err.message, accountId: null, sessionId }) }], isError: true };
+  }
+
   const resolvedIssuedAt = issuedAt !== undefined && issuedAt !== null ? Number(issuedAt) : Date.now();
   const resolvedExpiresAt = Number(expiresAt);
 
@@ -870,7 +878,7 @@ async function handleSmartAccountSetup(args) {
     });
     if (!dep.ok) {
       const { error } = normalizeChainError(dep, GENERIC_ERRORS.UNKNOWN_REVERT);
-      recordAudit({ tool: 'smart_account_setup', ok: false, accountId: null, sessionId, errorName: dep.errorName ?? null, error, broadcaster: ownerAddr });
+      recordAudit({ tool: 'smart_account_setup', ok: false, accountId: null, sessionId, errorName: dep.errorName ?? null, error, broadcaster: ownerAddr, eventType: 'authorization.register', agentId, authorizationId: sessionId, txId: null });
       return chainErrorResponse(dep, GENERIC_ERRORS.UNKNOWN_REVERT);
     }
     entry = {
@@ -923,7 +931,7 @@ async function handleSmartAccountSetup(args) {
       signer: deployer,
     });
     if (!reg.ok) {
-      recordAudit({ tool: 'smart_account_setup', ok: false, accountId: entry.accountId, sessionId, errorName: reg.errorName ?? null, error: normalizeChainError(reg, GENERIC_ERRORS.UNKNOWN_REVERT).error, broadcaster: ownerAddr });
+      recordAudit({ tool: 'smart_account_setup', ok: false, accountId: entry.accountId, sessionId, errorName: reg.errorName ?? null, error: normalizeChainError(reg, GENERIC_ERRORS.UNKNOWN_REVERT).error, broadcaster: ownerAddr, eventType: 'authorization.register', agentId, authorizationId: sessionId, txId: null });
       return chainErrorResponse(reg, GENERIC_ERRORS.UNKNOWN_REVERT);
     }
     entry.sessions.set(sessionId, sessionConfig);
@@ -944,7 +952,7 @@ async function handleSmartAccountSetup(args) {
   } catch { /* read-only; non-fatal */ }
 
   // Audit + metric (Sprint 2.7 T1/T2): setup 事实（broadcaster = owner，INV-005）。
-  recordAudit({ tool: 'smart_account_setup', ok: true, accountId: entry.accountId, sessionId, broadcaster: ownerAddr, chainUrl: env.chainUrl });
+  recordAudit({ tool: 'smart_account_setup', ok: true, accountId: entry.accountId, sessionId, broadcaster: ownerAddr, chainUrl: env.chainUrl, eventType: 'authorization.register', agentId, authorizationId: sessionId, txId: null });
   incr('smart_account_setup_count');
 
   return {
@@ -1054,7 +1062,7 @@ async function handleSmartAccountPreview(args) {
       persistSimArm(resolvedAccountId, { digest, at: armedAt });
     }
     const simulation = classifySimulationRisk(action);
-    recordAudit({ tool: 'smart_account_preview', ok: true, wouldExecute: true, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest: digest });
+    recordAudit({ tool: 'smart_account_preview', ok: true, wouldExecute: true, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest: digest, eventType: 'transaction.preview', agentId: s.agentId, authorizationId: s.sessionId, txId: null });
     return { content: [{ type: 'text', text: JSON.stringify({
       success: true,
       wouldExecute: true,
@@ -1081,7 +1089,7 @@ async function handleSmartAccountPreview(args) {
     const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
     incr('smart_account_preview_count');
     metricizeError(error);
-    recordAudit({ tool: 'smart_account_preview', ok: true, wouldExecute: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest: digest, errorName: res.errorName ?? null, error });
+    recordAudit({ tool: 'smart_account_preview', ok: true, wouldExecute: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest: digest, errorName: res.errorName ?? null, error, eventType: 'transaction.preview', agentId: s.agentId, authorizationId: s.sessionId, txId: null });
     return { content: [{ type: 'text', text: JSON.stringify({
       success: true, wouldExecute: false, accountId: resolvedAccountId, sessionId: s.sessionId,
       reason: error,
@@ -1093,7 +1101,7 @@ async function handleSmartAccountPreview(args) {
   // No signature supplied — return the digest so the caller can sign, and
   // note that the full on-chain verdict requires the signature.
   incr('smart_account_preview_count');
-  recordAudit({ tool: 'smart_account_preview', ok: true, wouldExecute: null, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest: digest });
+  recordAudit({ tool: 'smart_account_preview', ok: true, wouldExecute: null, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest: digest, eventType: 'transaction.preview', agentId: s.agentId, authorizationId: s.sessionId, txId: null });
   return { content: [{ type: 'text', text: JSON.stringify({
     success: true,
     wouldExecute: null,
@@ -1151,7 +1159,7 @@ async function handleSmartAccountExecute(args) {
   if (policyFailMode() === 'strict' && policyNow.configError !== null) {
     const reason = `Action execution refused: PolicyEngine strict fail-mode, policy config invalid (${policyNow.configError})`;
     incr('smart_account_policy_rejected');
-    recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, errorName: 'PolicyConfigError', error: 'PolicyConfigError', broadcaster, gate: 'strict-config', reason });
+    recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, errorName: 'PolicyConfigError', error: 'PolicyConfigError', broadcaster, gate: 'strict-config', reason, eventType: 'transaction.execute', agentId: s.agentId, authorizationId: s.sessionId, txId: null });
     logStructured('smart_account_execute', { ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, error: 'PolicyConfigError', broadcaster, gate: 'strict-config', reason });
     return {
       content: [{ type: 'text', text: JSON.stringify({
@@ -1174,7 +1182,7 @@ async function handleSmartAccountExecute(args) {
     const fresh = !!armed && armed.digest === payloadDigest && Date.now() - armed.at <= SIMULATION_WINDOW_MS;
     if (!fresh) {
       incr('smart_account_simulation_blocked');
-      recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, errorName: 'SimulationRequired', error: 'SimulationRequired', broadcaster, gate: 'simulation' });
+      recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, errorName: 'SimulationRequired', error: 'SimulationRequired', broadcaster, gate: 'simulation', eventType: 'transaction.execute', agentId: s.agentId, authorizationId: s.sessionId, txId: null });
       logStructured('smart_account_execute', { ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, error: 'SimulationRequired', broadcaster, gate: 'simulation' });
       return {
         content: [{ type: 'text', text: JSON.stringify({
@@ -1198,12 +1206,27 @@ async function handleSmartAccountExecute(args) {
   );
   if (!verdict.allowed) {
     incr('smart_account_policy_rejected');
-    recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, errorName: verdict.code, error: verdict.code, broadcaster, gate: 'policy', reason: verdict.reason });
+    recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, errorName: verdict.code, error: verdict.code, broadcaster, gate: 'policy', reason: verdict.reason, eventType: 'transaction.execute', agentId: s.agentId, authorizationId: s.sessionId, txId: null });
     logStructured('smart_account_execute', { ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, error: verdict.code, broadcaster, gate: 'policy', reason: verdict.reason });
     return {
       content: [{ type: 'text', text: JSON.stringify({
         success: false, accountId: resolvedAccountId, sessionId: s.sessionId, error: verdict.code,
         reason: verdict.reason,
+        digest: payloadDigest,
+      }, null, 2) }],
+      isError: true,
+    };
+  }
+
+  // P1-5 fail-closed：资金交易广播前确认审计可写；审计不可用则停止执行。
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return {
+      content: [{ type: 'text', text: JSON.stringify({
+        success: false, accountId: resolvedAccountId, sessionId: s.sessionId,
+        error: err.code || 'AUDIT_WRITE_FAILED',
+        reason: `audit unavailable, execution refused (fail-closed): ${err.message}`,
         digest: payloadDigest,
       }, null, 2) }],
       isError: true,
@@ -1284,6 +1307,7 @@ async function handleSmartAccountExecute(args) {
       reconciled: res.reconciled || false,
       dailyTotal: dailyTotal ?? null, dailyAction: dailyAction ?? null,
       daily: dailyTotal !== null && dailyAction ? `${dailyAction}@${dailyTotal}` : null,
+      eventType: 'transaction.execute', agentId: s.agentId, authorizationId: s.sessionId, txId: res.txHash ?? null,
     });
     logStructured('smart_account_execute', { ok: true, accountId: resolvedAccountId, sessionId: s.sessionId, txHash: res.txHash, status, broadcaster, attempts: res.attempts, retried: res.retried || false, reconciled: res.reconciled || false });
     // Record the latest broadcast txHash + persist (Sprint 2.6 T2) so an
@@ -1320,7 +1344,7 @@ async function handleSmartAccountExecute(args) {
     digest: payloadDigest ?? null, // F1（复核）：同上，失败事实也要能被跨实例去重命中
     blockNumber: null, gasUsed: null, errorName: res.errorName ?? null, error: errorCode, submittedAt: failedAt, confirmedAt: null,
   });
-  recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, txHash: res.txHash ?? null, errorName: res.errorName ?? null, error: errorCode, broadcaster, attempts: res.attempts, retried: res.retried || false, retryable: res.retryable ?? null });
+  recordAudit({ tool: 'smart_account_execute', ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, payloadDigest, txHash: res.txHash ?? null, errorName: res.errorName ?? null, error: errorCode, broadcaster, attempts: res.attempts, retried: res.retried || false, retryable: res.retryable ?? null, eventType: 'transaction.execute', agentId: s.agentId, authorizationId: s.sessionId, txId: res.txHash ?? null });
   logStructured('smart_account_execute', { ok: false, accountId: resolvedAccountId, sessionId: s.sessionId, error: errorCode, broadcaster, attempts: res.attempts, retried: res.retried || false, retryable: res.retryable ?? null });
   // Sprint 6 T3.3: recordTx 已写穿 store（失败事实跨实例可见），无需全量 persist。
   return chainErrorResponse({ ...res, errorName: res.errorName ?? (res.code !== 'UNKNOWN_REVERT' ? res.code : null) }, GENERIC_ERRORS.UNKNOWN_REVERT);
@@ -1338,7 +1362,7 @@ async function handleSmartAccountEstimateLoss(args) {
     conn.sessionMaxLoss(session.sessionId),
   ]);
   // Audit (Sprint 2.7 T1): 只读查询同样留痕，供长期运营审计。
-  recordAudit({ tool: 'smart_account_estimate_loss', ok: true, accountId: resolvedAccountId, sessionId: session.sessionId });
+  recordAudit({ tool: 'smart_account_estimate_loss', ok: true, accountId: resolvedAccountId, sessionId: session.sessionId, eventType: 'query.exposure', agentId: session.agentId ?? null, authorizationId: session.sessionId, txId: null });
   return { content: [{ type: 'text', text: JSON.stringify({
     success: true,
     accountId: resolvedAccountId,
@@ -1416,6 +1440,10 @@ function maybeAuditPolicyChange(context) {
       source: snap.source,
       rules,
       context: context || 'policy evaluated',
+      eventType: 'policy.change',
+      agentId: null,
+      authorizationId: null,
+      txId: null,
     });
     lastPolicyFingerprint = fingerprint;
   }

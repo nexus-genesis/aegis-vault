@@ -248,7 +248,7 @@ export function normalizeAction(action, field = 'action') {
  * @param {object} [opts.domain] - EIP-712 domain { chainId, verifyingContract }
  *   used to verify agent digest signatures (required for the EVM path)
  */
-export function createSmartAccount({ owner, emergencyKey, policy, dayWindowMs = DEFAULT_DAY_WINDOW_MS, domain } = {}) {
+export function createSmartAccount({ owner, emergencyKey, policy, dayWindowMs = DEFAULT_DAY_WINDOW_MS, domain, audit } = {}) {
   if (!owner || typeof owner !== 'string') throw new Error('createSmartAccount requires owner');
   if (!emergencyKey || typeof emergencyKey !== 'string') throw new Error('createSmartAccount requires emergencyKey');
   const acctPolicy = validateHardPolicy(policy);
@@ -262,6 +262,7 @@ export function createSmartAccount({ owner, emergencyKey, policy, dayWindowMs = 
     policy: acctPolicy.policy,
     dayWindowMs,
     domain,
+    audit,
   });
 }
 
@@ -307,7 +308,7 @@ function validateHardPolicy(policy) {
 }
 
 export class SmartAccount {
-  constructor({ owner, emergencyKey, policy, dayWindowMs, domain }) {
+  constructor({ owner, emergencyKey, policy, dayWindowMs, domain, audit }) {
     this.owner = owner;
     this.emergencyKey = emergencyKey;
     this.policy = policy;
@@ -325,6 +326,16 @@ export class SmartAccount {
     // Map<epoch, bigint>; a bucket overlapping the last 24h counts in full.
     this.accountBuckets = new Map();
     this.executions = 0;
+    /**
+     * P1-5 审计钩子（可选）：关键授权/撤销/冻结操作在状态变更前调用。
+     * 回调抛错 → 操作不执行（fail-closed，避免无审计的权限变更）。
+     */
+    this.audit = typeof audit === 'function' ? audit : null;
+  }
+
+  _auditEvent(event) {
+    if (!this.audit) return;
+    this.audit({ ok: true, accountId: this.accountId, ...event });
   }
 
   // ─── Window helpers (whole-bucket, mirrors Solidity) ────────────────────
@@ -493,6 +504,18 @@ export class SmartAccount {
       return { ok: false, reason: e.message };
     }
 
+    // P1-5：授权（会话注册）必须成功写入审计才生效（允许审计失败中止授权）。
+    this._auditEvent({
+      tool: 'session_register',
+      eventType: 'authorization.grant',
+      sessionId,
+      agentId,
+      authorizationId: sessionId,
+      txId: null,
+      actor: by,
+      maxPerTx: sessPolicy.maxPerTx,
+      maxDaily: sessPolicy.maxDaily,
+    });
     this.sessions.set(sessionId, {
       sessionId,
       agentId,
@@ -526,6 +549,15 @@ export class SmartAccount {
     }
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false, reason: `session ${sessionId} not found` };
+    this._auditEvent({
+      tool: 'session_revoke',
+      eventType: 'authorization.revoke',
+      sessionId,
+      agentId: s.agentId ?? null,
+      authorizationId: sessionId,
+      txId: null,
+      actor: by,
+    });
     s.status = 'revoked';
     return { ok: true, sessionId, revokedBy: by };
   }
@@ -536,6 +568,14 @@ export class SmartAccount {
       return { ok: false, reason: 'pause: emergency key only (INV-006)' };
     }
     if (!this.paused) {
+      this._auditEvent({
+        tool: 'session_pause',
+        eventType: 'account.pause',
+        agentId: null,
+        authorizationId: null,
+        txId: null,
+        actor: by,
+      });
       this.paused = true;
       this.pausedAt = Date.now();
     }
@@ -548,6 +588,14 @@ export class SmartAccount {
     if (!this.paused) return { ok: false, reason: 'resume: account is not paused' };
     const readyAt = this.pausedAt + RECOVERY_COOLDOWN_MS;
     if (now < readyAt) return { ok: false, reason: `resume: cooldown active until ${readyAt}`, readyAt };
+    this._auditEvent({
+      tool: 'session_resume',
+      eventType: 'account.resume',
+      agentId: null,
+      authorizationId: null,
+      txId: null,
+      actor: by,
+    });
     this.paused = false;
     this.pausedAt = 0;
     return { ok: true, paused: false };
@@ -557,6 +605,14 @@ export class SmartAccount {
   freeze({ by }) {
     if (by !== this.emergencyKey) return { ok: false, reason: 'freeze: emergency key only (INV-006)' };
     if (!this.frozen) {
+      this._auditEvent({
+        tool: 'account_freeze',
+        eventType: 'account.freeze',
+        agentId: null,
+        authorizationId: null,
+        txId: null,
+        actor: by,
+      });
       this.frozen = true;
       this.frozenAt = Date.now();
     }
@@ -569,6 +625,14 @@ export class SmartAccount {
     if (!this.frozen) return { ok: false, reason: 'unfreeze: account is not frozen' };
     const readyAt = this.frozenAt + RECOVERY_COOLDOWN_MS;
     if (now < readyAt) return { ok: false, reason: `unfreeze: cooldown active until ${readyAt}`, readyAt };
+    this._auditEvent({
+      tool: 'account_unfreeze',
+      eventType: 'account.unfreeze',
+      agentId: null,
+      authorizationId: null,
+      txId: null,
+      actor: by,
+    });
     this.frozen = false;
     this.frozenAt = 0;
     return { ok: true, frozen: false };
@@ -591,13 +655,15 @@ export class SmartAccount {
         return { ok: false, reason: `invalid ${label}: ${value}` };
       }
     };
+    let nextPerTx = s.maxPerTx;
+    let nextDaily = s.maxDaily;
     if (maxPerTx !== undefined && maxPerTx !== null) {
       const parsed = parseCeiling(maxPerTx, 'maxPerTx');
       if (!parsed.ok) return { ok: false, reason: parsed.reason };
       if (BigInt(parsed.value) > BigInt(s.maxPerTx)) {
         return { ok: false, reason: `emergencyReduceLimit cannot RAISE maxPerTx (${s.maxPerTx} → ${maxPerTx}), reduce-only (INV-006)` };
       }
-      s.maxPerTx = parsed.value;
+      nextPerTx = parsed.value;
     }
     if (maxDaily !== undefined && maxDaily !== null) {
       const parsed = parseCeiling(maxDaily, 'maxDaily');
@@ -605,8 +671,21 @@ export class SmartAccount {
       if (BigInt(parsed.value) > BigInt(s.maxDaily)) {
         return { ok: false, reason: `emergencyReduceLimit cannot RAISE maxDaily (${s.maxDaily} → ${maxDaily}), reduce-only (INV-006)` };
       }
-      s.maxDaily = parsed.value;
+      nextDaily = parsed.value;
     }
+    this._auditEvent({
+      tool: 'emergency_reduce_limit',
+      eventType: 'authorization.reduce',
+      sessionId,
+      agentId: s.agentId ?? null,
+      authorizationId: sessionId,
+      txId: null,
+      actor: by,
+      maxPerTx: nextPerTx,
+      maxDaily: nextDaily,
+    });
+    s.maxPerTx = nextPerTx;
+    s.maxDaily = nextDaily;
     return { ok: true, sessionId, maxPerTx: s.maxPerTx, maxDaily: s.maxDaily };
   }
 

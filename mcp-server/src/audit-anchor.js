@@ -134,15 +134,20 @@ export function replayAuditTrail(file) {
  * 集中式收集游标失配（§6.4 `stale`）+ anchoringKey 托管（GAP-001）检测，见文档
  * 残留边界。
  *
+ * P1-5 `strictTail`：默认 false 保留“合法轮转导致本地数量缩小 → dropped 信息性”
+ * 语义；当部署未启用轮转/或需要把锚覆盖数大于本地数视为尾部截断时传 true，
+ * 此时 `entryCount > trail.count` 会被记为 problem（检测尾部删除/截断）。
+ *
  * @param {object} opts
  * @param {object} opts.trail replayAuditTrail 的结果
  * @param {Array<{index: number, tailHash: string, entryCount: number}>} opts.anchors
  *   链上锚列表（按 index 升序，readOnChainAnchors 产物）
+ * @param {boolean} [opts.strictTail=false] true → 锚覆盖数超出本地条数判为截断告警
  * @returns {{ ok: boolean, verified: number, problems: Array<{anchor, reason}>,
  *             dropped: Array<{anchor, entryCount, localCount}>,
  *             trailCount: number, trailTailHash: string|null }}
  */
-export function verifyAuditAgainstAnchors({ trail, anchors }) {
+export function verifyAuditAgainstAnchors({ trail, anchors, strictTail = false }) {
   const problems = [];
   const dropped = [];
   if (!trail || trail.ok !== true) {
@@ -162,6 +167,9 @@ export function verifyAuditAgainstAnchors({ trail, anchors }) {
       } else {
         verified += 1;
       }
+    } else if (strictTail) {
+      // P1-5：禁止把“锚覆盖前缀消失”当作信息性降级 —— 尾部删除/截断告警。
+      problems.push({ anchor: a.index, reason: 'anchor entryCount exceeds local trail count (tail truncation/deletion detected)' });
     } else {
       // 锚覆盖数超出本地保有的记录数 → 前缀已轮转删除（链上仅存证据，本地不可验）。
       dropped.push({ anchor: a.index, entryCount: a.entryCount, localCount: trail.count });

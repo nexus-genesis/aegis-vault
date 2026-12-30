@@ -342,6 +342,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 | INV-011 | `packages/guardrail-mandate/test/mandate.test.js` | 规范字节逐字节比对；校验和大小写/空白/重复键/未知键拒；high-s 拒；过期/错链/非白名单代币/已撤销拒；签名后改限额拒 |
 | INV-012 | `packages/guardrail-ap2/test/guardrail-ap2.test.js` | `mandate_digest` 参与 payload 哈希与联签；不提供时字节不变；授权不匹配/未绑定但被要求 → 拒绝；畸形 digest 构造期抛错 |
 | INV-008（Sprint 7 可观测） | `mcp-server/test/metrics-sprint7.test.js`、`mcp-server/test/health-alerting.test.js` | `/metrics` 开启→Prometheus text + 进程/链上健康/store 标签维度、未设端口→不监听（基线不回归）；readiness 依赖失败→503、`HEALTH_STRICT_STARTUP=1` fatal 失败→拒绝启动；告警规则命中→`alert_fired` 落审计、关闭 gate→无行为变化 |
+| INV-008（P1-5 审计完整性，Implemented/Verified） | `mcp-server/test/audit-integrity-p1-5.test.js`、`audit-hashchain.test.js`、`audit-collector.test.js`、`audit-anchor.test.js`、`packages/chain-eth/test/security-audit-hook.test.js` | 事件唯一 ID/时间/Agent/授权/交易 ID/序号 + 前序 hash 链；重复事件拒绝；写失败抛错不推进链；修改/删除（中间+尾部）/插入/重排/乱序检测；多进程并发写一致；外部锚定 strictTail 截断检测；备份恢复；撤销/冻结审计钩子 fail-closed |
 | INV-008/Sprint7（profile） | `mcp-server/test/deployment-profile.test.js`、`mcp-server/test/release-preflight.test.js` | production 缺操作键/artifact → fail-closed 抛 `code`；local 缺 RPC 不报错；dry-run 不监听端口；preflight 缺密码/缺 artifact → exit 1，满足 → exit 0；6 包版本 lockstep |
 | INV-001（Sprint 7 密钥） | `mcp-server/test/secret-store.test.js` | env: 引用读 process.env / file: 引用读文件（trim）/ 裸值原样；kms 后端无 provider → `SECRET_KMS_NOT_CONFIGURED` fail-closed；provider 可插拔；chain-config 走 resolver（file: 解析为真实密钥），缺省 env 直读不变；生产 mTLS 缺受控 CA → 拒绝（不回退自签）、受控 CA 签发 + 身份绑定 + 不写 ca-key.pem |
 

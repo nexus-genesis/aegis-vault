@@ -1,4 +1,4 @@
-# SECURITY_TEST_REPORT — 第一轮（P0-1 / P0-2）、第二轮（P0-3）与第三轮（P1-1 ~ P1-4）
+# SECURITY_TEST_REPORT — 第一轮（P0-1 / P0-2）、第二轮（P0-3）、第三轮（P1-1 ~ P1-4）与第四轮（P1-5）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`
@@ -12,8 +12,10 @@
 | `aegis-guardrail-x402` | 30 | 30（P0-2 15 + P0-3 11 + P1-3 4） | 60 | 60 | 0 |
 | `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
-| `aegis-chain-eth` | 92（84 通过 / 8 基线失败） | 5（P1-3/P1-4） | 97 | 89 | 8（基线 artifact） |
+| `aegis-chain-eth` | 92（84 通过 / 8 基线失败） | 7（P1-3 5 + P1-5 2） | 99 | 91 | 8（基线 artifact） |
+| `mcp-server` 审计/轮转子集 | 48 | 14（P1-5） | 62 | 62 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
+| `mcp-server` 全量（参考） | 263（242 通过 / 21 基线失败） | 14（P1-5） | 277 | 256 | 21（基线 artifact） |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
@@ -113,11 +115,32 @@ node scripts/check-guardrail-examples.mjs
 | P1-3 Solidity | `_inList/_inAddressList` 空数组改拒绝、`*` 显式开放 | 代码已改，**待 CI forge 验证** |
 | P1-4 EVM/Solana | `CHAIN_SECURITY_MODEL` 导出（eth hard / sol soft）+ 矩阵文档 | PASS（chain-sol 1 + chain-eth 1） |
 
+### 第四轮（P1-5 审计日志完整性）
+
+| 攻击/验收场景 | 测试文件/用例 | 结果 |
+|---|---|---|
+| 事件字段完整（eventId/timestamp/agentId/authorizationId/txId/seq/eventType） | `mcp-server/test/audit-integrity-p1-5.test.js` | PASS |
+| 前序 hash 成链 + seq 连续 + validateAuditEvent | 同上 | PASS |
+| 重复 eventId（同进程/重启后磁盘查重）拒绝且不追加 | 同上 | PASS |
+| 写失败抛出 AuditError、不推进链；assertAuditWritable fail-closed / AUDIT_REQUIRE_DURABLE | 同上 | PASS |
+| 修改字段 → hash tampered | 同上 | PASS |
+| 删除中间行 → prevHash mismatch | 同上 | PASS |
+| 删除尾部行 → legacy verify 仍 ok（旧契约） + verifyAuditIntegrity 经 checkpoint 检测 | 同上 | PASS |
+| 插入自洽伪造行 / 相邻行重排 → 检测 | 同上 | PASS |
+| 重算整链但 seq 乱序 / eventId 重复 → 检测 | 同上 | PASS |
+| 多实例（2 个独立进程并发写 24 条）→ seq 1..24、链连续、instanceId 区分、收集器 chainOk | 同上 | PASS |
+| 多进程并发重复 eventId → 恰好只落一条 | 同上 | PASS |
+| 外部锚定 strictTail 检测尾部截断；默认语义兼容轮转 | 同上 | PASS |
+| 灾难恢复：备份 → 损坏 → 校验失败 → 恢复 → 校验通过且锚定一致 | 同上 | PASS |
+| 轮转（.1 + 当前卷）后完整性校验通过 | 同上（另含 `metrics-sprint7.test.js` 2 个轮转回归） | PASS |
+| SmartAccount 授权/撤销/冻结/暂停审计钩子字段完整；钩子失败操作不生效 | `packages/chain-eth/test/security-audit-hook.test.js` | PASS（2/2） |
+| 既有 hash-chain / collector / anchor 回归 | `audit-hashchain.test.js`（11）/ `audit-collector.test.js`（16）/ `audit-anchor.test.js`（21） | PASS（48/48） |
+
 ### 尚未覆盖的攻击项（后续轮次）
 
-- 审计日志篡改（P1-5，第四轮）。
 - P1-2 根身份注册/轮换/撤销的实现与测试（本轮仅评估）。
 - P2 文档治理、五级状态体系统一。
+- 第五轮全量回归与六份最终报告补齐。
 
 ## 5. 回归结果
 
@@ -126,7 +149,10 @@ packages/guardrail-ap2: tests 23, pass 23, fail 0
 packages/guardrail-x402: tests 60, pass 60, fail 0
 packages/agent-keys: tests 176, pass 176, fail 0
 packages/chain-sol: tests 7, pass 7, fail 0
-packages/chain-eth: tests 97, pass 89, fail 8（基线 artifact 失败，无新增）
+packages/chain-eth: tests 99, pass 91, fail 8（基线 artifact 失败，无新增）
+mcp-server audit/rotation subset: tests 73, pass 73, fail 0
+  （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + metrics-sprint7 11）
+mcp-server full: tests 277, pass 256, fail 21（基线 artifact 失败，无新增）
 check-guardrail-examples.mjs: all 6 guardrail examples passed
 ```
 

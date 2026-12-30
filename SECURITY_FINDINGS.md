@@ -1,9 +1,9 @@
-# SECURITY_FINDINGS — 整改发现与修复记录（第一轮）
+# SECURITY_FINDINGS — 整改发现与修复记录（第一至四轮）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`
 > 范围：`aegis-vault`（`NexusGenesis` 本轮不修改）
-> 本轮覆盖：**P0-1（AP2）**、**P0-2（x402）**；P0-3 及后续项目在后续轮次继续核实。
+> 已覆盖：**第一轮 P0-1（AP2）/ P0-2（x402）**、**第二轮 P0-3（预算/状态机）**、**第三轮 P1-1 ~ P1-4**、**第四轮 P1-5（审计日志完整性）**。
 
 ---
 
@@ -305,3 +305,74 @@
 - **残余风险**
   - Solana 仍无链上强制；若链下服务失陷，Solana 路径没有最后一道链上防线。Program/PDA 仅列入评估，未实现。
   - 调用方/UI 必须实际读取 `CHAIN_SECURITY_MODEL` 展示保护等级，否则仍可能误述。
+
+---
+
+## P1-5：审计日志完整性（事件标识、顺序、失败策略、多实例与截断检测）
+
+- **问题描述**
+  - 审计事件缺少唯一 ID（`eventId`）与链内序号（`seq`），无法区分重复事件或检测乱序。
+  - 事件缺少稳定的 `agentId` / `authorizationId` / `txId` / `eventType` 字段；`server.js` 的 `recordAudit` 只带 `accountId` / `sessionId` / `txHash`。
+  - 落盘失败在 `recordAudit` 的 `catch {}` 中被静默吞掉，内存链尾仍已推进，调用方无法得知审计缺失。
+  - 文件追加注释明确“多进程并发不在支持范围”，多实例写同一 `AUDIT_LOG_FILE` 会断链。
+  - `verifyAuditHashChain` 对尾部删除返回 `ok:true`（既有测试契约）；本地无 checkpoint，依赖外部收集游标/链上锚定才能发现截断，且 `verifyAuditAgainstAnchors` 把锚覆盖数大于本地数一律当作合法轮转 `dropped`（信息性）。
+  - 撤销/冻结等关键权益操作（`SmartAccount` 内存模型）无审计钩子；`server.js` 无对应 MCP 工具。
+  - `AUDIT_SCHEMA` 的键集合被既有测试严格断言，不能直接塞入新字段破坏兼容。
+
+- **源码位置（修复前）**
+  - `mcp-server/src/audit-log.js`：`recordAudit()` 无 eventId/seq、写盘 `catch {}` 吞错、仅单进程内存链尾
+  - `mcp-server/src/audit-anchor.js`：`verifyAuditAgainstAnchors()` 无严格尾部截断选项
+  - `mcp-server/src/server.js`：`recordAudit(...)` 调用缺 `agentId` / `authorizationId` / `txId` / `eventType`，关键操作前无审计可写预检
+  - `packages/chain-eth/src/smart-account.js`：`registerSession/revokeSession/pause/resume/freeze/unfreeze/emergencyReduceLimit` 无审计回调
+
+- **攻击条件**
+  - 攻击者删除/截断审计文件尾部、插入或重排记录、重算整链后篡改事件。
+  - 调用方重试同一关键操作导致重复审计事件，或两个进程同时写同一日志文件。
+  - 磁盘满/权限错误时审计静默丢失，但授权/交易继续进行。
+  - 审计者需要按 Agent/授权/交易维度追溯责任。
+
+- **实际影响**
+  - 责任链缺失：无法唯一标识事件，无法按 agent/授权/交易关联。
+  - 审计失败时关键资金操作仍继续，形成审计盲区。
+  - 多实例部署下日志断链或互相覆盖链尾。
+  - 尾部删除在本地的校验中不可见。
+
+- **修复方案**
+  - `audit-log.js`：
+    - 新增独立事件字段 `AUDIT_EVENT_FIELDS` / `validateAuditEvent()`（保持 `AUDIT_SCHEMA` 键集合不变）：`eventId`、`eventType`、`agentId`、`authorizationId`、`txId`、`instanceId`。
+    - `recordAudit` 自动注入 `eventId`（UUID；可由调用方传入用于幂等重试）、`seq`（链内严格 +1）、`timestamp`、`instanceId`；保留字段（`seq/prevHash/hash/timestamp/instanceId`）由写入器控制，调用方不能覆盖。
+    - 重复事件：内存 `eventId` 集合 + 显式传入时跨卷磁盘扫描；重复 → 抛 `AuditError(AUDIT_DUPLICATE_EVENT)`，不追加、不推进链。
+    - 写失败：`mkdirSync`/锁/追加失败均抛 `AuditError(AUDIT_WRITE_FAILED)`；失败不进入内存环、不推进 `chainLastHash/lastSeq`；尾行损坏时响亮告警并从新链头续写（保留旧轮转容错契约，校验器仍报告损坏）。
+    - 多实例统一写入：以原子 `mkdir` 目录锁（`${file}.lock`，含超时与陈旧锁清理）串行化同一 `AUDIT_LOG_FILE` 的追加；锁内重读当前/旧卷文件尾取得 `prevHash/seq` 后续链；断电/崩溃遗留锁超时回收。多实例一致性依赖共享文件系统的原子 `mkdir`。
+    - `checkpoint` sidecar：`${file}.checkpoint` 记录最新 `{seq, tailHash, eventId, instanceId}`（追加成功后写入）；新增 `verifyAuditIntegrity(file, opts)` 跨 `.1`+当前卷逐行校验 hash/prevHash/seq/eventId，并与 checkpoint / `expectedTailHash` / `expectedCount` 比对，检测修改、中间/尾部删除、插入、重排、重复事件、序号乱序。legacy `verifyAuditHashChain` 的既有尾部删除语义保持不变。
+    - 失败策略：导出 `AUDIT_FAILURE_POLICY`、`isCriticalAuditEvent()`、`assertAuditWritable()`；关键操作在副作用前可预检，审计不可用即停止；`AUDIT_REQUIRE_DURABLE=1` 时未配置 `AUDIT_LOG_FILE` 也拒绝关键操作。
+  - `audit-anchor.js`：`verifyAuditAgainstAnchors({..., strictTail })` 新增严格模式，把 `entryCount > trail.count` 判为尾部截断告警；默认 `false` 保持合法轮转 `dropped` 语义。
+  - `server.js`：
+    - `smart_account_setup` 部署/注册会话前、`smart_account_execute` 广播前调用 `assertAuditWritable()`（fail-closed，返回 `AUDIT_WRITE_FAILED`/`AUDIT_FILE_REQUIRED`）。
+    - 全部 `recordAudit` 调用补齐 `eventType`（`authorization.register` / `transaction.preview` / `transaction.execute` / `query.exposure` / `policy.change`）、`agentId`、`authorizationId`（sessionId）、`txId`（交易哈希或 null）。
+  - `packages/chain-eth/src/smart-account.js`：
+    - `createSmartAccount({..., audit})` / `SmartAccount` 新增可选审计钩子；`registerSession`、`revokeSession`、`pause`、`resume`、`freeze`、`unfreeze`、`emergencyReduceLimit` 在状态变更**前**调用审计（回调抛错 → 操作不生效，fail-closed），事件带 `agentId/authorizationId/txId/eventType/actor`。
+
+- **修改文件**
+  - `mcp-server/src/audit-log.js`
+  - `mcp-server/src/audit-anchor.js`
+  - `mcp-server/src/server.js`
+  - `packages/chain-eth/src/smart-account.js`
+
+- **对应测试**
+  - `mcp-server/test/audit-integrity-p1-5.test.js`（14 个攻击/验收用例）：字段/链、重复事件（含重启跨磁盘查重）、写失败不推进链与预检、修改、删中间、删尾部（legacy 兼容 + checkpoint 检测）、插入、重排、重算整链但 seq 乱序 / eventId 重复、两进程并发写 24 条一致、跨进程并发重复 eventId 只落一条、外部锚定 strictTail 截断、灾难恢复备份→损坏→恢复、轮转跨卷完整性。
+  - 既有审计回归：`audit-hashchain.test.js`（11）、`audit-collector.test.js`（16）、`audit-anchor.test.js`（21）、`metrics-sprint7.test.js` 轮转用例；四个审计文件合计 **62 tests / 62 pass**（含新增 14），加轮转集成共 **73/73 pass**。
+  - `packages/chain-eth/test/security-audit-hook.test.js`（2 个用例）：授权/撤销/冻结/暂停事件字段完整；审计回调失败时撤销/冻结/暂停不生效。
+
+- **测试结果**
+  - `mcp-server` 审计/轮转相关：**73 tests，73 pass，0 fail**。
+  - `packages/chain-eth`：**99 tests，91 pass，8 fail**（8 个均为基线陈旧 `SmartAccount.json` artifact 导致的 `InvalidSignature`，无新增失败；新增 2 个审计钩子用例通过）。
+  - `mcp-server` 全量：277 tests（含新增 14），失败仅剩 21 个基线陈旧 artifact 用例（此前 23 个中含 2 个轮转回归，已修复为通过）。
+
+- **残余风险**
+  - 多实例锁依赖共享文件系统原子 `mkdir`；不保证 NFS/对象存储等弱一致语义下的正确性，且串行写会限制吞吐；更适合作为单机/共享卷参考实现，生产建议改为集中式 append-only 存储（DB/Redis/日志服务）适配器。
+  - 本地 `.checkpoint` 与审计文件同目录，拥有目录写权限的攻击者可同时删除/改写二者；真正防截断仍需外部锚定（`AuditAnchor.sol` 服务默认关闭需显式开启）或集中收集器持久化游标（`stale` 检测）。
+  - `strictTail` 需由部署方在“关闭轮转/保留完整历史”时开启；默认开启会与 `AUDIT_LOG_MAX_BYTES` 轮转冲突。
+  - `AUDIT_REQUIRE_DURABLE=1` 默认未开启；未设 `AUDIT_LOG_FILE` 时默认仍只写内存+stderr（向后兼容），生产必须显式配置。
+  - `mcp-server` 当前未暴露 revoke/freeze MCP 工具；`SmartAccount` 内存模型已接审计钩子，但 `ChainConnection` 链上广播路径尚未接入审计 sink，需后续统一。
+  - `AUDIT_CHECKPOINT_WRITE_FAILED` 发生时事件已持久化（`persisted:true`），调用方会收到错误但文件已包含该记录；需按错误详情与重试幂等键处理。
