@@ -31,6 +31,8 @@ import {
   verifyBrakeApproval,
   consumeBrakeApproval,
   normalizeApprovalSessionId,
+  normalizeBrakeReduceLimits,
+  brakeReduceLimitApprovalParams,
 } from '../src/brake-approval.js';
 
 process.env.CHAIN_ALLOW_LOCAL = '1';
@@ -59,6 +61,7 @@ const WHITELIST = {
 
 const READ_ABI = [
   'function frozen() view returns (bool)',
+  'function paused() view returns (bool)',
   'function sessions(bytes32) view returns (bytes32 id, string agentId, address agentEvmAddress, uint256 issuedAt, uint256 expiresAt, uint256 maxPerTx, uint256 maxDaily, bool revoked)',
 ];
 
@@ -140,9 +143,10 @@ async function signApproval({
   nonce = `nonce-${crypto.randomUUID()}`,
   expiresAt = Date.now() + 60_000,
   signer = approver,
+  params,
 } = {}) {
   const message = buildBrakeApprovalMessage({
-    action, accountId, contractAddress, actor, sessionId, nonce, expiresAt,
+    action, accountId, contractAddress, actor, sessionId, nonce, expiresAt, params,
   });
   const signature = await signer.signMessage(message);
   return { approval: { nonce, expiresAt, signature }, nonce, message };
@@ -471,6 +475,165 @@ test('[任务9] 审批人配置为 owner/emergency 操作地址时 fail-closed �
   } finally {
     process.env.MCP_BRAKE_APPROVER_ADDRESS = savedApprover;
   }
+});
+
+test('[任务10] pause/resume：认证+审批绑定 action/actor，pause 成功写审计，resume 冷却期透传', async () => {
+  const setup = await setupAccount();
+  const tools = await client.listTools();
+  const names = tools.tools.map((t) => t.name);
+  for (const expected of ['smart_account_pause', 'smart_account_resume', 'smart_account_emergency_reduce_limit']) {
+    assert.ok(names.includes(expected), `missing tool ${expected}`);
+  }
+
+  // 缺审批：广播前拒绝
+  const noApproval = await callTool('smart_account_pause', {
+    accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN,
+  });
+  assert.equal(noApproval.isError, true);
+  assert.equal(noApproval.code, 'APPROVAL_REQUIRED');
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.paused()), false);
+
+  // 用 freeze 审批调用 pause：action 不匹配
+  const freezeApproval = await signApproval({
+    action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+  });
+  const wrongAction = await callTool('smart_account_pause', {
+    accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval: freezeApproval.approval,
+  });
+  assert.equal(wrongAction.isError, true);
+  assert.equal(wrongAction.code, 'APPROVAL_SIGNER_MISMATCH');
+
+  // 合法 pause 审批
+  const pauseSigned = await signApproval({
+    action: 'pause', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+  });
+  const paused = await callTool('smart_account_pause', {
+    accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval: pauseSigned.approval,
+  });
+  assert.equal(paused.success, true, JSON.stringify(paused));
+  assert.equal(paused.paused, true);
+  assert.equal(paused.callerId, CALLER_ID);
+  assert.equal(paused.approvalNonce, pauseSigned.nonce);
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.paused()), true);
+  const pauseAudit = listAudit({ accountId: setup.accountId, limit: 100 }).find(
+    (e) => e.tool === 'smart_account_pause' && e.ok === true,
+  );
+  assert.ok(pauseAudit);
+  assert.equal(pauseAudit.eventType, 'account.pause');
+  assert.equal(pauseAudit.callerId, CALLER_ID);
+  assert.equal(pauseAudit.approvalNonce, pauseSigned.nonce);
+
+  // resume 审批必须是 actor=owner；用 emergency actor 签的审批拒绝
+  const wrongActor = await signApproval({
+    action: 'resume', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+  });
+  const resumeWrong = await callTool('smart_account_resume', {
+    accountId: setup.accountId, owner: OWNER_PK, callerToken: CALLER_TOKEN, approval: wrongActor.approval,
+  });
+  assert.equal(resumeWrong.isError, true);
+  assert.equal(resumeWrong.code, 'APPROVAL_SIGNER_MISMATCH');
+
+  // 合法 resume 审批：认证/审批通过，但合约因 RECOVERY_COOLDOWN 拒绝（证明未卡在鉴权层）
+  const resumeSigned = await signApproval({
+    action: 'resume', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'owner',
+  });
+  const early = await callTool('smart_account_resume', {
+    accountId: setup.accountId, owner: OWNER_PK, callerToken: CALLER_TOKEN, approval: resumeSigned.approval,
+  });
+  assert.equal(early.isError, true, JSON.stringify(early));
+  assert.equal(early.error, 'CooldownActive');
+  assert.equal(early.code, undefined);
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.paused()), true);
+  const resumeFailAudit = listAudit({ accountId: setup.accountId, limit: 100 }).find(
+    (e) => e.tool === 'smart_account_resume' && e.ok === false,
+  );
+  assert.ok(resumeFailAudit);
+  assert.equal(resumeFailAudit.callerId, CALLER_ID);
+  assert.equal(resumeFailAudit.approvalNonce, resumeSigned.nonce);
+  assert.equal(resumeFailAudit.errorName, 'CooldownActive');
+});
+
+test('[任务10] emergency_reduce_limit：审批绑定 maxPerTx/maxDaily 与会话，reduce-only 仅降不升', async () => {
+  const setup = await setupAccount();
+  const base = {
+    accountId: setup.accountId,
+    sessionId: SESSION_ID,
+    emergencyKey: EMERGENCY_PK,
+    callerToken: CALLER_TOKEN,
+  };
+
+  // 参数规范化
+  assert.deepEqual(normalizeBrakeReduceLimits({ maxPerTx: '050', maxDaily: 200 }), { maxPerTx: '50', maxDaily: '200' });
+  assert.throws(() => normalizeBrakeReduceLimits({ maxPerTx: '-1', maxDaily: '1' }), (e) => e.code === 'APPROVAL_INVALID_LIMIT');
+  assert.equal(
+    brakeReduceLimitApprovalParams({ maxPerTx: '50', maxDaily: '200' }),
+    '{"maxPerTx":"50","maxDaily":"200"}',
+  );
+
+  // 审批 maxPerTx=50 但调用 60：参数绑定不匹配，链上不变
+  const wrongParamsSigned = await signApproval({
+    action: 'emergency_reduce_limit', accountId: setup.accountId, contractAddress: setup.contractAddress,
+    actor: 'emergency', sessionId: SESSION_ID,
+    params: brakeReduceLimitApprovalParams({ maxPerTx: '50', maxDaily: '200' }),
+  });
+  const mismatch = await callTool('smart_account_emergency_reduce_limit', {
+    ...base, maxPerTx: '60', maxDaily: '200', approval: wrongParamsSigned.approval,
+  });
+  assert.equal(mismatch.isError, true);
+  assert.equal(mismatch.code, 'APPROVAL_SIGNER_MISMATCH');
+  const before = await readChain(setup.chainUrl, setup.contractAddress, (c) => c.sessions(SESSION_ID));
+  assert.equal(before.maxPerTx, 100n);
+  assert.equal(before.maxDaily, 500n);
+
+  // 给 raise（200 > 100）签了合法审批：鉴权通过但合约 reduce-only 拒绝 SelfEscalationRejected
+  const raiseSigned = await signApproval({
+    action: 'emergency_reduce_limit', accountId: setup.accountId, contractAddress: setup.contractAddress,
+    actor: 'emergency', sessionId: SESSION_ID,
+    params: brakeReduceLimitApprovalParams({ maxPerTx: '200', maxDaily: '500' }),
+  });
+  const raise = await callTool('smart_account_emergency_reduce_limit', {
+    ...base, maxPerTx: '200', maxDaily: '500', approval: raiseSigned.approval,
+  });
+  assert.equal(raise.isError, true, JSON.stringify(raise));
+  assert.equal(raise.success, false);
+  assert.match(String(raise.errorName ?? raise.error ?? ''), /SelfEscalationRejected/);
+  const afterRaise = await readChain(setup.chainUrl, setup.contractAddress, (c) => c.sessions(SESSION_ID));
+  assert.equal(afterRaise.maxPerTx, 100n);
+  assert.equal(afterRaise.maxDaily, 500n);
+
+  // 合法降低 100/500 → 50/200
+  const reduceSigned = await signApproval({
+    action: 'emergency_reduce_limit', accountId: setup.accountId, contractAddress: setup.contractAddress,
+    actor: 'emergency', sessionId: SESSION_ID,
+    params: brakeReduceLimitApprovalParams({ maxPerTx: '50', maxDaily: '200' }),
+  });
+  const reduced = await callTool('smart_account_emergency_reduce_limit', {
+    ...base, maxPerTx: '50', maxDaily: '200', approval: reduceSigned.approval,
+  });
+  assert.equal(reduced.success, true, JSON.stringify(reduced));
+  assert.equal(reduced.maxPerTx, '50');
+  assert.equal(reduced.maxDaily, '200');
+  assert.equal(reduced.actor, 'emergency');
+  assert.equal(reduced.callerId, CALLER_ID);
+  assert.equal(reduced.approvalNonce, reduceSigned.nonce);
+  const after = await readChain(setup.chainUrl, setup.contractAddress, (c) => c.sessions(SESSION_ID));
+  assert.equal(after.maxPerTx, 50n);
+  assert.equal(after.maxDaily, 200n);
+  const audit = listAudit({ accountId: setup.accountId, limit: 100 }).find(
+    (e) => e.tool === 'smart_account_emergency_reduce_limit' && e.ok === true,
+  );
+  assert.ok(audit);
+  assert.equal(audit.eventType, 'session.limit.reduce');
+  assert.equal(audit.authorizationId, SESSION_ID);
+  assert.equal(audit.callerId, CALLER_ID);
+  assert.equal(audit.approvalNonce, reduceSigned.nonce);
+
+  // 重放同一审批被拒
+  const replay = await callTool('smart_account_emergency_reduce_limit', {
+    ...base, maxPerTx: '50', maxDaily: '200', approval: reduceSigned.approval,
+  });
+  assert.equal(replay.isError, true);
+  assert.equal(replay.code, 'APPROVAL_REPLAYED');
 });
 
 test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配置时 createServer 拒绝启动', async () => {

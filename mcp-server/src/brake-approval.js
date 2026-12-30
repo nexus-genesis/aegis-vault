@@ -47,7 +47,9 @@ export const DEFAULT_BRAKE_APPROVAL_TTL_MS = 5 * 60 * 1000;
 export const MAX_BRAKE_APPROVAL_TTL_MS = 60 * 60 * 1000;
 export const MIN_CALLER_TOKEN_LENGTH = 16;
 
-export const BRAKE_ACTIONS = Object.freeze(['revoke_session', 'freeze', 'unfreeze']);
+export const BRAKE_ACTIONS = Object.freeze([
+  'revoke_session', 'freeze', 'unfreeze', 'pause', 'resume', 'emergency_reduce_limit',
+]);
 
 function errWithCode(code, message) {
   const err = new Error(message);
@@ -200,6 +202,7 @@ export function buildBrakeApprovalMessage({
   sessionId,
   nonce,
   expiresAt,
+  params,
 } = {}) {
   if (!BRAKE_ACTIONS.includes(action)) {
     throw errWithCode('APPROVAL_INVALID_ACTION', `unsupported brake action: ${action}`);
@@ -219,7 +222,18 @@ export function buildBrakeApprovalMessage({
   }
   const expiry = normalizeExpiry(expiresAt);
   const sid = normalizeApprovalSessionId(sessionId);
-  return [
+  const hasParams = params !== undefined && params !== null && params !== '';
+  if (action === 'emergency_reduce_limit') {
+    if (!hasParams || typeof params !== 'string' || params.length > 512) {
+      throw errWithCode(
+        'APPROVAL_INVALID_PARAMS',
+        'emergency_reduce_limit approval requires params binding maxPerTx/maxDaily (use brakeReduceLimitApprovalParams)',
+      );
+    }
+  } else if (hasParams) {
+    throw errWithCode('APPROVAL_INVALID_PARAMS', `action ${action} does not accept approval params`);
+  }
+  const lines = [
     BRAKE_APPROVAL_DOMAIN,
     `action:${action}`,
     `accountId:${accountId}`,
@@ -228,7 +242,38 @@ export function buildBrakeApprovalMessage({
     `sessionId:${sid}`,
     `nonce:${nonce}`,
     `expiresAt:${expiry}`,
-  ].join('\n');
+  ];
+  if (hasParams) lines.push(`params:${params}`);
+  return lines.join('\n');
+}
+
+/**
+ * 校验并规范化 emergency_reduce_limit 的十进制上限参数（原子单位字符串/安全整数）。
+ */
+export function normalizeBrakeReduceLimits({ maxPerTx, maxDaily } = {}) {
+  const norm = (value, label) => {
+    if (typeof value === 'number') {
+      if (!Number.isSafeInteger(value) || value < 0) {
+        throw errWithCode('APPROVAL_INVALID_LIMIT', `${label} must be a non-negative safe integer or digit string`);
+      }
+      return String(value);
+    }
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+      return BigInt(value.trim()).toString();
+    }
+    throw errWithCode('APPROVAL_INVALID_LIMIT', `${label} must be a non-negative safe integer or digit string`);
+  };
+  if (maxPerTx === undefined || maxPerTx === null || maxPerTx === ''
+      || maxDaily === undefined || maxDaily === null || maxDaily === '') {
+    throw errWithCode('APPROVAL_INVALID_LIMIT', 'maxPerTx and maxDaily are required for emergency_reduce_limit');
+  }
+  return { maxPerTx: norm(maxPerTx, 'maxPerTx'), maxDaily: norm(maxDaily, 'maxDaily') };
+}
+
+/** 构造绑定到审批消息的 canonical params 字符串（字段顺序固定）。 */
+export function brakeReduceLimitApprovalParams(limits) {
+  const { maxPerTx, maxDaily } = normalizeBrakeReduceLimits(limits);
+  return JSON.stringify({ maxPerTx, maxDaily });
 }
 
 /**
@@ -251,6 +296,7 @@ export function verifyBrakeApproval({
   contractAddress,
   actor,
   sessionId,
+  params,
   env = process.env,
   now = Date.now(),
   forbiddenAddresses = [],
@@ -298,7 +344,7 @@ export function verifyBrakeApproval({
   let message;
   try {
     message = buildBrakeApprovalMessage({
-      action, accountId, contractAddress, actor, sessionId, nonce, expiresAt,
+      action, accountId, contractAddress, actor, sessionId, nonce, expiresAt, params,
     });
   } catch (err) {
     throw err;
@@ -365,6 +411,8 @@ export default {
   assertBrakeProtectionReady,
   verifyBrakeCallerToken,
   buildBrakeApprovalMessage,
+  normalizeBrakeReduceLimits,
+  brakeReduceLimitApprovalParams,
   verifyBrakeApproval,
   consumeBrakeApproval,
 };

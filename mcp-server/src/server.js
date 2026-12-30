@@ -75,6 +75,8 @@ import {
   verifyBrakeApproval,
   consumeBrakeApproval,
   assertBrakeProtectionReady,
+  normalizeBrakeReduceLimits,
+  brakeReduceLimitApprovalParams,
 } from './brake-approval.js';
 import {
   incr,
@@ -619,7 +621,7 @@ async function resolvePrivilegedSigner(env, entry, role, keyParam) {
  * - 审批 nonce 验证后同步消费（在后续 await 之前），防止并发重放；
  * - 本地开发（CHAIN_PROFILE=local 且未配置任何保护 env 且非生产）保留 legacy 单控路径。
  */
-function authorizeBrakeCall({ env, entry, args, action, actor, sessionId }) {
+function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params }) {
   if (!isBrakeProtectionRequired(process.env, env.profile)) {
     return { required: false, callerId: null, approvalNonce: null, approver: null };
   }
@@ -631,6 +633,7 @@ function authorizeBrakeCall({ env, entry, args, action, actor, sessionId }) {
     contractAddress: entry.contractAddress,
     actor,
     sessionId: sessionId || '',
+    params,
     env: process.env,
     forbiddenAddresses: [entry.owner, entry.emergencyKey],
   });
@@ -1698,6 +1701,229 @@ async function handleSmartAccountUnfreeze(args) {
   };
 }
 
+/** 任务 10：紧急暂停执行（合约仅 emergency 可调用；INV-006 刹车）。 */
+async function handleSmartAccountPause(args) {
+  let env;
+  try {
+    env = await resolveChainEnv();
+  } catch (err) {
+    return toolFailure(err.message);
+  }
+  let entry;
+  try {
+    entry = selectSmartAccountEntry({ accountId: args?.accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let auth;
+  try {
+    auth = authorizeBrakeCall({ env, entry, args, action: 'pause', actor: 'emergency', sessionId: '' });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let signer;
+  try {
+    signer = await resolvePrivilegedSigner(env, entry, 'emergency', args?.emergencyKey);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return toolFailure(err.code || 'AUDIT_WRITE_FAILED', { reason: err.message });
+  }
+
+  const res = await entry.conn.pause({ signer });
+  if (!res.ok) {
+    const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+    recordAudit({
+      tool: 'smart_account_pause', ok: false, accountId: entry.accountId,
+      errorName: res.errorName ?? null, error, reason: res.reason ?? null,
+      broadcaster: signer.address, txHash: res.txHash ?? null,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+      eventType: 'account.pause', txId: res.txHash ?? null,
+    });
+    return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+  }
+
+  let accountPaused = null;
+  try { accountPaused = await entry.conn.paused(); } catch { /* read-back is non-fatal */ }
+  if (entry.paused !== undefined) entry.paused = true;
+  recordBroadcast(entry, res.txHash);
+  persistSmartAccountState();
+  recordAudit({
+    tool: 'smart_account_pause', ok: true, accountId: entry.accountId,
+    broadcaster: signer.address, txHash: res.txHash, paused: accountPaused,
+    ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+    eventType: 'account.pause', txId: res.txHash ?? null,
+  });
+  logStructured('smart_account_pause', { ok: true, accountId: entry.accountId, txHash: res.txHash, broadcaster: signer.address });
+  return {
+    content: [{ type: 'text', text: JSON.stringify({
+      success: true, onChain: true, accountId: entry.accountId,
+      paused: accountPaused, broadcaster: signer.address, txHash: res.txHash,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+    }, null, 2) }],
+  };
+}
+
+/** 任务 10：恢复执行（合约仅 owner 且需经过 RECOVERY_COOLDOWN；INV-006）。 */
+async function handleSmartAccountResume(args) {
+  let env;
+  try {
+    env = await resolveChainEnv();
+  } catch (err) {
+    return toolFailure(err.message);
+  }
+  let entry;
+  try {
+    entry = selectSmartAccountEntry({ accountId: args?.accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let auth;
+  try {
+    auth = authorizeBrakeCall({ env, entry, args, action: 'resume', actor: 'owner', sessionId: '' });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let signer;
+  try {
+    signer = await resolvePrivilegedSigner(env, entry, 'owner', args?.owner);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return toolFailure(err.code || 'AUDIT_WRITE_FAILED', { reason: err.message });
+  }
+
+  const res = await entry.conn.resume({ signer });
+  if (!res.ok) {
+    const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+    recordAudit({
+      tool: 'smart_account_resume', ok: false, accountId: entry.accountId,
+      errorName: res.errorName ?? null, error, reason: res.reason ?? null,
+      broadcaster: signer.address, txHash: res.txHash ?? null,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+      eventType: 'account.resume', txId: res.txHash ?? null,
+    });
+    return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+  }
+
+  let accountPaused = null;
+  try { accountPaused = await entry.conn.paused(); } catch { /* read-back is non-fatal */ }
+  if (entry.paused !== undefined) entry.paused = false;
+  recordBroadcast(entry, res.txHash);
+  persistSmartAccountState();
+  recordAudit({
+    tool: 'smart_account_resume', ok: true, accountId: entry.accountId,
+    broadcaster: signer.address, txHash: res.txHash, paused: accountPaused,
+    ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+    eventType: 'account.resume', txId: res.txHash ?? null,
+  });
+  logStructured('smart_account_resume', { ok: true, accountId: entry.accountId, txHash: res.txHash, broadcaster: signer.address });
+  return {
+    content: [{ type: 'text', text: JSON.stringify({
+      success: true, onChain: true, accountId: entry.accountId,
+      paused: accountPaused, broadcaster: signer.address, txHash: res.txHash,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+    }, null, 2) }],
+  };
+}
+
+/** 任务 10：紧急降低会话限额（合约仅 emergency 且 reduce-only；审批必须绑定 maxPerTx/maxDaily）。 */
+async function handleSmartAccountEmergencyReduceLimit(args) {
+  const { accountId, sessionId } = args || {};
+  if (!sessionId || !/^(0x)?[0-9a-fA-F]{64}$/.test(String(sessionId))) {
+    return toolFailure('sessionId must be 32-byte hex (0x + 64 hex)');
+  }
+  let limits;
+  let params;
+  try {
+    limits = normalizeBrakeReduceLimits({ maxPerTx: args?.maxPerTx, maxDaily: args?.maxDaily });
+    params = brakeReduceLimitApprovalParams(limits);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+
+  let env;
+  try {
+    env = await resolveChainEnv();
+  } catch (err) {
+    return toolFailure(err.message);
+  }
+  let entry;
+  try {
+    entry = selectSmartAccountEntry({ accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let auth;
+  try {
+    auth = authorizeBrakeCall({
+      env, entry, args, action: 'emergency_reduce_limit', actor: 'emergency',
+      sessionId, params,
+    });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let signer;
+  try {
+    signer = await resolvePrivilegedSigner(env, entry, 'emergency', args?.emergencyKey);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return toolFailure(err.code || 'AUDIT_WRITE_FAILED', { reason: err.message });
+  }
+
+  const targetSession = entry.sessions?.get(sessionId) || null;
+  const res = await entry.conn.emergencyReduceLimit({
+    sessionId, maxPerTx: limits.maxPerTx, maxDaily: limits.maxDaily, signer,
+  });
+  if (!res.ok) {
+    const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+    recordAudit({
+      tool: 'smart_account_emergency_reduce_limit', ok: false, accountId: entry.accountId, sessionId,
+      maxPerTx: limits.maxPerTx, maxDaily: limits.maxDaily,
+      errorName: res.errorName ?? null, error, reason: res.reason ?? null,
+      broadcaster: signer.address, txHash: res.txHash ?? null,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+      eventType: 'session.limit.reduce', agentId: targetSession?.agentId ?? null,
+      authorizationId: sessionId, txId: res.txHash ?? null,
+    });
+    return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+  }
+
+  if (targetSession) {
+    targetSession.maxPerTx = limits.maxPerTx;
+    targetSession.maxDaily = limits.maxDaily;
+  }
+  recordBroadcast(entry, res.txHash);
+  persistSmartAccountState();
+  recordAudit({
+    tool: 'smart_account_emergency_reduce_limit', ok: true, accountId: entry.accountId, sessionId,
+    maxPerTx: limits.maxPerTx, maxDaily: limits.maxDaily,
+    broadcaster: signer.address, txHash: res.txHash,
+    ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+    eventType: 'session.limit.reduce', agentId: targetSession?.agentId ?? null,
+    authorizationId: sessionId, txId: res.txHash ?? null,
+  });
+  logStructured('smart_account_emergency_reduce_limit', { ok: true, accountId: entry.accountId, sessionId, txHash: res.txHash, broadcaster: signer.address });
+  return {
+    content: [{ type: 'text', text: JSON.stringify({
+      success: true, onChain: true, accountId: entry.accountId, sessionId,
+      maxPerTx: limits.maxPerTx, maxDaily: limits.maxDaily,
+      actor: 'emergency', broadcaster: signer.address, txHash: res.txHash,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
+    }, null, 2) }],
+  };
+}
+
 /** Query the audit trail (Sprint 2.7 T1): recent Smart Account operation facts. */
 async function handleSmartAccountAudit(args) {
   const { accountId, limit } = args || {};
@@ -2268,6 +2494,78 @@ const TOOLS = [
     },
   },
 
+  // Smart Account — 刹车工具入口补充（任务 10: pause / resume / emergency_reduce_limit）
+  {
+    name: 'smart_account_pause',
+    description: 'Emergency brake: pause all agent execution on-chain (contract onlyEmergency, INV-006). Emergency role signs server-side (CHAIN_EMERGENCY_PK in non-local profiles; local may pass emergencyKey). Task 9/10: when brake protection is enforced, requires callerToken (MCP_BRAKE_CALLER_TOKEN) AND single-use independent approver signature bound to action=pause/accountId/contractAddress/actor=emergency. Audited fail-closed before broadcast; resume is owner-only after RECOVERY_COOLDOWN (1 hour).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
+        emergencyKey: { type: 'string', description: 'Emergency private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+        callerToken: { type: 'string', description: 'Caller authentication token matching server env MCP_BRAKE_CALLER_TOKEN' },
+        approval: {
+          type: 'object',
+          description: 'Independent dual-control approval over buildBrakeApprovalMessage(action=pause, accountId, contractAddress, actor=emergency, sessionId="", nonce, expiresAt). Single-use; short TTL.',
+          properties: {
+            nonce: { type: 'string', description: 'Unique 8-128 char nonce [A-Za-z0-9._:-]' },
+            expiresAt: { type: 'number', description: 'Expiry epoch milliseconds (> now, <= now + MCP_BRAKE_APPROVAL_TTL_MS)' },
+            signature: { type: 'string', description: '0x + 130 hex personal_sign signature from the independent approver address' },
+          },
+          required: ['nonce', 'expiresAt', 'signature'],
+        },
+      },
+    },
+  },
+  {
+    name: 'smart_account_resume',
+    description: 'Lift an account pause on-chain (owner only; contract enforces RECOVERY_COOLDOWN = 1 hour and reverts CooldownActive until then). Owner role signs server-side (CHAIN_OWNER_PK in non-local profiles; local may pass owner). Task 9/10: when brake protection is enforced, requires callerToken AND single-use independent approver signature bound to action=resume/accountId/contractAddress/actor=owner. Audited fail-closed before broadcast.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
+        owner: { type: 'string', description: 'Owner private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+        callerToken: { type: 'string', description: 'Caller authentication token matching server env MCP_BRAKE_CALLER_TOKEN' },
+        approval: {
+          type: 'object',
+          description: 'Independent dual-control approval over buildBrakeApprovalMessage(action=resume, accountId, contractAddress, actor=owner, sessionId="", nonce, expiresAt). Single-use; short TTL.',
+          properties: {
+            nonce: { type: 'string', description: 'Unique 8-128 char nonce [A-Za-z0-9._:-]' },
+            expiresAt: { type: 'number', description: 'Expiry epoch milliseconds (> now, <= now + MCP_BRAKE_APPROVAL_TTL_MS)' },
+            signature: { type: 'string', description: '0x + 130 hex personal_sign signature from the independent approver address' },
+          },
+          required: ['nonce', 'expiresAt', 'signature'],
+        },
+      },
+    },
+  },
+  {
+    name: 'smart_account_emergency_reduce_limit',
+    description: 'Emergency reduce-only brake: lower a session maxPerTx / maxDaily on-chain (contract onlyEmergency; raising either ceiling reverts SelfEscalationRejected; 0 means hard stop in v2). Emergency role signs server-side. Task 9/10: when brake protection is enforced, requires callerToken AND single-use independent approver signature bound to action=emergency_reduce_limit/accountId/contractAddress/actor=emergency/sessionId/params(maxPerTx,maxDaily). Audited fail-closed before broadcast.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
+        sessionId: { type: 'string', description: '32-byte session ID whose limits are reduced (0x + 64 hex)' },
+        maxPerTx: { type: 'string', description: 'New maxPerTx ceiling in atomic units (non-negative integer string; must be <= current on-chain ceiling; 0 = hard stop)' },
+        maxDaily: { type: 'string', description: 'New maxDaily ceiling in atomic units (non-negative integer string; must be <= current on-chain ceiling; 0 = hard stop)' },
+        emergencyKey: { type: 'string', description: 'Emergency private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+        callerToken: { type: 'string', description: 'Caller authentication token matching server env MCP_BRAKE_CALLER_TOKEN' },
+        approval: {
+          type: 'object',
+          description: 'Independent dual-control approval over buildBrakeApprovalMessage(action=emergency_reduce_limit, accountId, contractAddress, actor=emergency, sessionId, nonce, expiresAt, params=brakeReduceLimitApprovalParams({maxPerTx,maxDaily})). Single-use; short TTL.',
+          properties: {
+            nonce: { type: 'string', description: 'Unique 8-128 char nonce [A-Za-z0-9._:-]' },
+            expiresAt: { type: 'number', description: 'Expiry epoch milliseconds (> now, <= now + MCP_BRAKE_APPROVAL_TTL_MS)' },
+            signature: { type: 'string', description: '0x + 130 hex personal_sign signature from the independent approver address' },
+          },
+          required: ['nonce', 'expiresAt', 'signature'],
+        },
+      },
+      required: ['sessionId', 'maxPerTx', 'maxDaily'],
+    },
+  },
+
   // Smart Account — 运营面 (Sprint 2.7 可审计/可观测/生命周期)
   {
     name: 'smart_account_audit',
@@ -2507,6 +2805,12 @@ export function createServer() {
           return handleSmartAccountFreeze(args);
         case 'smart_account_unfreeze':
           return handleSmartAccountUnfreeze(args);
+        case 'smart_account_pause':
+          return handleSmartAccountPause(args);
+        case 'smart_account_resume':
+          return handleSmartAccountResume(args);
+        case 'smart_account_emergency_reduce_limit':
+          return handleSmartAccountEmergencyReduceLimit(args);
         case 'smart_account_audit':
           return handleSmartAccountAudit(args);
         case 'smart_account_metrics':
