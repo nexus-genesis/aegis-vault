@@ -22,7 +22,7 @@
 | R-ENV-2 | 仓库无覆盖率配置（无 c8/nyc） | 无法量化攻击路径覆盖率 | 度量缺口 | 引入覆盖率工具并把关键不变量/攻击测试纳入门禁 |
 | R-P0-1 | AP2 授权快照本身不含订单明细 | 两条明细只要合计等于授权金额，无法证明逐条明细与原订单一致（仅保证“合计不超授权”） | 已知边界（测试覆盖合计校验） | 授权快照需包含订单明细摘要/订单 ID；自定义 `specVersion` 序列化器需自行承担等价字段绑定义务 |
 | R-P0-2 | 自定义/非标准序列化器形状未强制覆盖 | 自定义序列化器若产生非标准 `checkout`/`payment_mandate` 形状，内置字段绑定无法覆盖 | 已限定内置 `ap2-v0.2` 完整绑定 | 对外部序列化器要求等价字段校验或拒绝；补充 schema 白名单 |
-| R-P0-3 | 内存/文件账本仅单进程/单写者；**跨主机/网络文件系统**共享账本尚未提供 | 同机多进程已由 SQLite 解决；跨主机/弱一致共享存储仍可能并发预算竞态 | **同机多进程已缓解**：`createSqliteSpendLedger`（WAL + `BEGIN IMMEDIATE`，多进程并发/幂等测试通过）；跨主机仍打开 | 生产跨主机接入 Redis/DB 原子事务适配器（实现相同 async 接口）；SQLite 需 Node ≥ 22.5，且不应放在弱一致网络文件系统上 |
+| R-P0-3 | 内存/文件账本仅单进程/单写者；跨主机共享账本生产集成未验证 | 同机多进程已由 SQLite 解决；任务 8 新增 `createRedisSpendLedger(client)`（单 key 状态 + 服务端 Lua 原子 `EVAL`，任意精度十进制金额，fail-closed），但仅用本地 Lua VM（fengari）+ 内存 Redis GET/SET 模拟器测试 7 例，**未连接真实 Redis 服务/集群**；单 key 全局状态为原子性优先的参考实现，高数据量需按租户分片；历史记录不自动清理 | **同机多进程已缓解（SQLite）+ 跨主机适配器 IMPLEMENTED/TESTED（mock Redis）**；真实 Redis 集成/持久化/故障切换未验证，仍打开 | 生产在真实 Redis（建议托管/哨兵/集群）上演练 AOF/RDB 持久化、主从切换、网络超时与重试、监控告警；按数据量分片并制定历史归档/裁剪；SQLite 不应放在弱一致网络文件系统上 |
 | R-P1-3-CFG | `guardrail-x402` 未配置白名单在非 `NODE_ENV=production` 下保持 legacy 放行 | 部署方忘记配置且未设生产环境变量时白名单不生效 | 兼容性选择 | 生产部署强制 `NODE_ENV=production` 或显式 `requireScoping:true`；发布检查清单加入该项；长期考虑默认拒绝破坏性升级 |
 | R-P1-3-SENTINEL | Solidity 地址哨兵使用 `address(1)` | 若真实白名单包含 `address(1)` 会出现额外放行 | 已知保留值，需文档/迁移约束 | 迁移时禁止真实收款人使用 `address(1)`；CI 加入守卫测试 |
 | R-P1-5-LOCK | 多实例写锁依赖共享文件系统原子 `mkdir` | NFS/弱一致存储或高并发下可能锁失效/吞吐不足；锁超时 10s、陈旧锁 30s 回收 | 参考实现，非分布式锁 | 生产改用集中式 append-only 存储（DB/日志服务）适配器；对锁超时/陈旧锁设置告警 |
@@ -51,6 +51,6 @@
 
 ## 5. 风险等级汇总
 
-- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana Program 仅有源码/单元测试，未 runtime 验证与部署）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的跨主机共享存储适配、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight、方案 B 根身份记录/独立注册表（有限范围）与 Solana Program/PDA 源码均已关闭/缓解；Solana 链上防线需部署后才生效。
+- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无真实 KMS/HSM 部署）、R-P1-4-SOL（Solana Program 仅有源码/单元测试，未 runtime 验证与部署）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的真实 Redis 集成与故障切换验证（任务 8 仅完成适配器 + mock Redis 测试）、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight、方案 B 根身份记录/独立注册表（有限范围）、Solana Program/PDA 源码、外部 KMS/HSM 适配器（mock）与跨主机 Redis 账本适配器（mock）均已关闭/缓解到当前本地测试口径；Solana 链上防线需部署后才生效，KMS/Redis 需真实基础设施集成验证后才生效。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

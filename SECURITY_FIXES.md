@@ -1,4 +1,4 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~7 补充）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~8 补充）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`（本地提交；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交）
@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | P0-1 | AP2 Mandate 金额/币种/资产/收款人/链未绑定授权快照 | **TESTED**（Node 攻击测试通过；未做外部安全评审） | `packages/guardrail-ap2/src/index.js` | `guardrail-ap2/test/security-attack.test.js`（10）+ 既有 13 |
 | P0-2 | x402 授权快照与实际结算请求未绑定；签名窗口篡改；重放 | **TESTED** | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-attack.test.js`（15） |
-| P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失、多实例共享 | **TESTED**（含 SQLite 多进程共享账本适配器） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11）、`security-shared-ledger.test.js`（5） |
+| P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失、多实例共享 | **TESTED**（含 SQLite 多进程共享账本 + 任务 8 Redis Lua 跨主机账本适配器 mock 测试；未接真实 Redis） | `packages/guardrail-x402/src/index.js`、`src/redis-ledger.js` | `guardrail-x402/test/security-budget.test.js`（11）、`security-shared-ledger.test.js`（5）、`redis-ledger.test.js`（7） |
 | P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程；父进程持有 envelope+password；无 KMS/HSM | **TESTED（本地）**；任务 7 新增外部 KMS/HSM 签名适配器 + HTTP provider（无 envelope/password/私钥入进程，mock 远程 signer 验证）；父进程完全失陷对本地 `spawnSigner` 仍 **NOT ADDRESSED**；真实 KMS/HSM 未接入 | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `external-signer.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4）、`security-external-signer.test.js`（8） |
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
@@ -123,6 +123,17 @@
   - **诚实边界**：仅用本地 mock remote signer 验证适配器与协议，**未接入真实云 KMS/HSM/PKCS#11 设备，未做生产 IAM/密钥策略/TLS-mTLS/监控/凭据轮换**；父进程若持有有效 provider 凭据仍可在 provider 策略范围内请求签名；本地 `spawnSigner` 仍在且对父进程完全失陷 **NOT ADDRESSED**；R-P1-1 仍打开。
 - **测试**：`packages/agent-keys/test/security-external-signer.test.js` **8/8 pass**（模型声明；无 envelope/password/privateKey 的 handle/签名与请求体检查；signMessage 拒绝 hash-shaped/asset-intent 且不调用 provider；signIntent 金额绑定与策略超限/缺金额；sign() 策略；错密钥签名拒绝；HTTP TLS 边界/401 不泄露 token/超时；close 后拒绝）。`packages/agent-keys` 全量 **184/184 pass**；根 Node 全量 **850/850 pass**（任务 7 后实测）。
 
+#### 任务 8 补充：跨主机共享预算账本适配器（Redis Lua 原子脚本，P0-3 / R-P0-3）
+
+- **修改前**：仅 SQLite 共享账本（依赖共享文件系统，跨主机不可用）；跨主机多实例若各用内存/文件账本可同时通过同一日额度（双花）；无 Redis 适配器。
+- **修改后**（新增 `packages/guardrail-x402/src/redis-ledger.js`，由 `src/index.js` 导出 `createRedisSpendLedger` 并加入 default 导出）：
+  - `createRedisSpendLedger(client, { key='aegis:x402:spend:state', ttlMs=300000, now=Date.now, quitOnClose=false })`，完整实现既有 async 账本契约：`pending/spent/reserve/markPending/settle/fail/expireStale/get/lookup/list/release/close`。
+  - 全部状态（records/idem/spent）存于单个 Redis key 的 JSON 文档；每个操作一次 `EVAL` 执行服务端 Lua 脚本，在 Redis 单线程临界区内原子完成「加载状态 → 过期清理 → 幂等检查 → 日额度比较 → 写入/状态流转」，跨主机并发 `reserve()` 不会同时通过日额度。
+  - 金额在 Lua 内用十进制字符串任意精度比较/加法（`decCmp`/`decAdd`），不经 Number，支持超过 `Number.MAX_SAFE_INTEGER` 的原子单位；`spent` 按结算 UTC 日累计；TTL 懒清理、状态机/幂等/部分结算/超预占拒绝与 SQLite/内存实现语义一致。
+  - 客户端契约：`client.eval(script, numKeys, ...keysAndArgs)`（ioredis 风格，文档给出 node-redis v4 包装示例）；无新增运行时依赖；客户端缺失/异常/返回非字符串/非法 JSON 一律 **fail-closed** 抛错，不静默降级到内存账本。
+  - **诚实边界**：新增 devDependency `fengari` 仅用于测试时在真实 Lua VM 中执行脚本，配合内存 Redis 命令模拟器验证（GET/SET）；**未连接真实 Redis 服务/集群/哨兵**，未验证 AOF/RDB 持久化、主从切换、网络超时重试与监控；单 key 全局状态为原子性优先的参考实现，高数据量需按租户分片；state JSON 历史记录不自动清理。R-P0-3 现实部署集成验证前仍打开。
+- **测试**：新增 `packages/guardrail-x402/test/redis-ledger.test.js` **7/7 pass**（状态机/幂等/部分结算/TTL 与参考实现一致；两客户端并发 10×300 max=1000 恰好 3 笔成功、pending=900；并发同幂等键只落 1 笔且 settle 后仍去重；超过 MAX_SAFE_INTEGER 金额任意精度与跨日额度重置；非法转换/ID 碰撞/超预占/release 兼容；guardrail 注入两 Redis 账本实例并发评估仅 1 个 ALLOW；Redis 异常/非法 JSON/非字符串/输入非法/关闭后 fail-closed）。`guardrail-x402` 全量 **72/72 pass**；根 Node 全量 **857/857 pass**（任务 8 后实测）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -167,5 +178,5 @@
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 7 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 8 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

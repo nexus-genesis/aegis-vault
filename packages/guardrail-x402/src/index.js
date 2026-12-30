@@ -1475,6 +1475,9 @@ export async function verifySettlement(snapshot, settlement, options = {}) {
   return { valid: true, snapshot, settlement, preimage: snapshotResult.preimage };
 }
 
+export { createRedisSpendLedger } from './redis-ledger.js';
+import { createRedisSpendLedger } from './redis-ledger.js';
+
 export default {
   GUARDRAIL_VERSION,
   DECISIONS,
@@ -1483,6 +1486,7 @@ export default {
   createInMemorySpendLedger,
   createFileSpendLedger,
   createSqliteSpendLedger,
+  createRedisSpendLedger,
   createInMemoryNonceRegistry,
   verifySnapshot,
   verifySettlement,

@@ -149,7 +149,7 @@
   - 6 个 guardrail 示例一致性检查全部通过。
 
 - **残余风险**
-  - 默认账本仍是单进程内存实现；文件账本为单主机单写者参考实现，多进程并发写同一文件未做跨进程锁。**任务 2 补充**：新增 `createSqliteSpendLedger(filePath)`（`node:sqlite`，WAL + `BEGIN IMMEDIATE` 事务）用于同机/共享卷多进程共享账本，2 进程并发预占与共享幂等测试通过；跨主机/弱一致网络存储仍须注入 Redis/DB 适配器。
+  - 默认账本仍是单进程内存实现；文件账本为单主机单写者参考实现，多进程并发写同一文件未做跨进程锁。**任务 2 补充**：新增 `createSqliteSpendLedger(filePath)`（`node:sqlite`，WAL + `BEGIN IMMEDIATE` 事务）用于同机/共享卷多进程共享账本，2 进程并发预占与共享幂等测试通过。**任务 8 补充**：新增 `createRedisSpendLedger(client)`（单 key JSON 状态 + 服务端 Lua 原子 `EVAL`，任意精度十进制金额，fail-closed），用真实 Lua VM + 内存 Redis 命令模拟器 7 测试验证并发不超卖/幂等/状态机/任意精度/guardrail 集成；**未连接真实 Redis 服务/集群**做持久化与故障切换验证，生产前仍需真实 Redis 演练。
   - `idempotencyKey` 为显式 opt-in；未传时仍按每次新交易处理（为保持既有测试/调用兼容）。建议接入方在 x402 请求重试链路透传该字段。
   - `withGuardrail()` 以 `doPayment()` 成功返回作为结算确认；真实链上结算场景应由调用方在链上回执确认后显式调用 `guardrail.settle()`。
   - 若调用方同时传入 `spentToday` 与账本内已结算消费，会同时计入（fail-safe 保守，可能误拒但不会突破）。
