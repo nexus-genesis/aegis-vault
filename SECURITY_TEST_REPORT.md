@@ -1,4 +1,4 @@
-# SECURITY_TEST_REPORT — 第一轮（P0-1 / P0-2）
+# SECURITY_TEST_REPORT — 第一轮（P0-1 / P0-2）与第二轮（P0-3）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`
@@ -9,7 +9,7 @@
 | 包 | 原有回归测试 | 新增攻击测试 | 合计 | 通过 | 失败 |
 |---|---:|---:|---:|---:|---:|
 | `aegis-guardrail-ap2` | 13 | 10 | 23 | 23 | 0 |
-| `aegis-guardrail-x402` | 30 | 15 | 45 | 45 | 0 |
+| `aegis-guardrail-x402` | 30 | 26（P0-2 15 + P0-3 11） | 56 | 56 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
@@ -25,6 +25,7 @@ node --test test/security-attack.test.js
 
 cd packages/guardrail-x402
 node --test test/security-attack.test.js
+node --test test/security-budget.test.js
 
 # 修改后（绿）
 cd packages/guardrail-ap2
@@ -41,6 +42,7 @@ node scripts/check-guardrail-examples.mjs
 
 - `guardrail-ap2`：`ctx.total` 覆盖 `snapshot.amount` 未抛错；`verifyCosignature` 对重新签名的 101 金额、替换币种/收款人/资产/链、明细合计不一致均返回 `ok:true`。
 - `guardrail-x402`：`verifySettlement` 未导出；`withGuardrail` 在 `payment.amount`/`payment.payTo` 被改写后仍调用 `doPayment`。
+- `guardrail-x402`（P0-3）：缺少 `reservation_id`、状态机、`settle/fail/getReservation` 生命周期与 `createFileSpendLedger`；重复提交/重启/超时场景失败。
 
 ## 4. 攻击测试矩阵（本轮覆盖）
 
@@ -80,9 +82,24 @@ node scripts/check-guardrail-examples.mjs
 | 授权后篡改金额 | `withGuardrail` 拒绝，`doPayment` 未调用 | PASS |
 | 授权后篡改收款人 | `withGuardrail` 拒绝，`doPayment` 未调用 | PASS |
 
+### P0-3 预算/状态机（`packages/guardrail-x402/test/security-budget.test.js`）
+
+| 攻击/验收场景 | 结果 |
+|---|---|
+| 两个 guardrail 实例共享账本并发 60+60 对 100/日额度 | 仅 1 个 ALLOW，预占 60（PASS） |
+| reservation_id 唯一；结算前只算 pending 不算 spent | PASS |
+| 同一 idempotencyKey 重复提交（含满额度场景） | DENY duplicate，不重复占用/不二次授权（PASS） |
+| 并发重复 idempotencyKey | 恰好 1 个 ALLOW（PASS） |
+| 相同 key 不同金额 | 拒绝 duplicate conflict（PASS） |
+| 失败预占（fail）释放额度，允许同 key 重试 | PASS |
+| 签名失败自动标记 FAILED 并释放额度 | PASS |
+| 超时预占（TTL 过期）被回收为 EXPIRED，不长期占额度 | PASS |
+| 文件账本重启后已消费仍计入日额度 | PASS（60 已消费，重启后 60 被拒、40 通过） |
+| 跨日规则：UTC 00:00 重置，非本地午夜 | PASS |
+| `withGuardrail` 成功后 PENDING→SETTLED，失败后 FAILED 且不计 spent | PASS |
+
 ### 尚未覆盖的攻击项（后续轮次）
 
-- 预算并发突破、服务重启后预算重置、重复结算/失败重试（P0-3，第二轮）。
 - 空白白名单绕过（P1-3）。
 - 已撤销密钥使用、父进程失陷密钥暴露（P1-1/P1-2，第三轮）。
 - 审计日志篡改（P1-5，第四轮）。
@@ -91,7 +108,7 @@ node scripts/check-guardrail-examples.mjs
 
 ```
 packages/guardrail-ap2: tests 23, pass 23, fail 0
-packages/guardrail-x402: tests 45, pass 45, fail 0
+packages/guardrail-x402: tests 56, pass 56, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
 ```
 

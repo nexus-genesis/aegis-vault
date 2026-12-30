@@ -102,5 +102,55 @@
 
 - **残余风险**
   - `verifySettlement()` 是新增 API；已有外部集成方必须显式在结算前调用，未调用时旧行为不变。
-  - 交易失败/超时/重试的状态机与幂等（reservation_id、CREATED/RESERVED/PENDING/SETTLED/FAILED/EXPIRED）尚未在本轮实现，留给第二轮 P0-3。
   - `withGuardrail()` 只比对支付字段，不校验外部 `doPayment()` 内部是否换用了不同请求；资源服务器侧仍需调用 `verifySettlement()` 作为最终门禁。
+
+---
+
+## P0-3：x402 日累计预算并发绕过与重复支付
+
+- **问题描述**
+  - 原默认账本 `createInMemorySpendLedger` 仅保存进程内 Map，多实例各算各的额度；没有持久化。
+  - 预占没有唯一 `reservation_id`；`release(agentId, amount)` 按金额匹配，可能释放错误的预占。
+  - 没有交易状态机，预占与已消费不区分，结算确认没有转已消费的入口。
+  - 没有重试幂等键，重复提交可能重复占用或重复放行。
+  - 预占只在内存中、没有显式超时回收/跨日规则。
+
+- **源码位置（修复前）**
+  - `packages/guardrail-x402/src/index.js` 旧 `createInMemorySpendLedger`（`pending`/`reserve`/`release`）
+  - `packages/guardrail-x402/src/index.js` 旧 `withGuardrail()`（执行后不结算/不失败释放）
+
+- **攻击条件**
+  - 两个实例各自持有内存账本同时请求；或同一 `idempotencyKey` 被重试；或支付失败/超时后预占不释放；或进程重启后丢失已消费记录；或跨 UTC 日边界继续消耗旧额度。
+
+- **实际影响**
+  - 多实例可将日额度放大 N 倍；重复请求可重复占用/放行；失败/超时长期占用额度；重启后额度被重置；跨日规则不确定。
+
+- **修复方案**
+  - 将账本抽象为可注入共享存储的异步接口，完整方法契约见 `packages/guardrail-x402/src/index.js` 的 `createInMemorySpendLedger` 注释；提供：
+    - `createInMemorySpendLedger`（单进程参考实现/共享对象可跨实例）
+    - `createFileSpendLedger(filePath)`（原子 rename 的持久化参考实现，用于重启测试）
+  - 增加状态机常量 `RESERVATION_STATES`：`CREATED → RESERVED → PENDING → SETTLED`，失败/超时进入 `FAILED` / `EXPIRED` 并释放预占。
+  - 每次预占生成唯一 `reservationId`（`rsv_*`）；增加 `markPending` / `settle` / `fail` / `expireStale` / `get` / `list` / `lookup`。
+  - 只有 `settle()` 后预占才转入已消费（按 UTC 日分桶）；`fail()` / 超时 `EXPIRED` 释放预占。
+  - 重试幂等：透传 `payment.idempotencyKey`（可选，向后兼容），相同 `(agentId, idempotencyKey)` 的活跃/已结算预占返回 `duplicate`，不再占用、不二次签发授权；失败/过期后允许重试新预占。
+  - 日额度在 00:00 UTC 重置；活跃预占在跨日时仍继续占用直到结算/失败/过期；已消费按结算时刻归入对应 UTC 日。
+  - `evaluatePayment()` 返回 `reservationId` / `reservationState`；guardrail 暴露生命周期方法；`withGuardrail()` 在支付前 `RESERVED→PENDING`，支付成功后 `settle()` 转已消费，支付异常时 `fail()` 释放；签名失败也会把预占标记 `FAILED`。
+
+- **修改文件**
+  - `packages/guardrail-x402/src/index.js`
+
+- **对应测试**
+  - `packages/guardrail-x402/test/security-budget.test.js`（11 个攻击/验收用例）
+  - 原有 `guardrail-x402.test.js`（30 个）与 `security-attack.test.js`（15 个）回归
+
+- **测试结果**
+  - 修改前：预算攻击用例失败（缺少 reservation_id、状态机、持久化、重复幂等、超时回收）。
+  - 修改后：`packages/guardrail-x402` 共 **56 tests，56 pass，0 fail**。
+  - 6 个 guardrail 示例一致性检查全部通过。
+
+- **残余风险**
+  - 默认账本仍是单进程内存实现；多实例部署必须注入 Redis/数据库等共享适配器，否则仍是各算各的。文件账本为单主机参考实现，多进程并发写同一文件未做跨进程锁。
+  - `idempotencyKey` 为显式 opt-in；未传时仍按每次新交易处理（为保持既有测试/调用兼容）。建议接入方在 x402 请求重试链路透传该字段。
+  - `withGuardrail()` 以 `doPayment()` 成功返回作为结算确认；真实链上结算场景应由调用方在链上回执确认后显式调用 `guardrail.settle()`。
+  - 若调用方同时传入 `spentToday` 与账本内已结算消费，会同时计入（fail-safe 保守，可能误拒但不会突破）。
+  - 超时回收是懒触发（下一次读/预占时清理），不是后台定时任务；不调用账本方法时内存记录不会主动删除。

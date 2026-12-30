@@ -20,6 +20,8 @@
  * integrator — the decision core is the deliverable, not HTTP plumbing.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { checkSpendAllowedTiered, TIER_MODES } from 'aegis-vault';
 
 export const GUARDRAIL_VERSION = 1;
@@ -32,64 +34,361 @@ export const DECISIONS = {
 };
 
 /**
- * P0-4: atomic daily-cap ledger used when the caller does not inject one.
+ * P0-3: reservation-based daily spend ledger (shared-storage interface).
  *
- * `spentToday()` alone is check-then-act: N concurrent payments all read the
- * same total and all pass the ceiling. The ledger adds an ATOMIC reservation
- * step — in-flight payments count against maxDaily immediately, are visible to
- * concurrent evaluations, and expire after `ttlMs` (a still-pending payment
- * counts as spent: fail-safe). The default implementation is per-process;
- * multi-instance deployments must inject a shared ledger implementing:
- *   { pending(agentId) → amountLike,
- *     reserve(agentId, amount, { maxDaily, spentToday }) → { reserved, reason? },
- *     release(agentId, amount) → void }
- * @param {object} [options]
- * @param {number} [options.ttlMs=300000] reservation lifetime
+ * The default in-memory ledger is a per-process reference implementation; a
+ * multi-instance deployment injects a shared adapter (Redis, database, …)
+ * exposing the same async methods. `createFileSpendLedger()` is a durable
+ * single-host reference used to demonstrate restart persistence.
+ *
+ * Lifecycle:
+ *   CREATED → RESERVED → PENDING → SETTLED
+ *                    ↘ FAILED / EXPIRED (hold released)
+ *
+ * Rules:
+ *   - `reserve()` is atomic (one synchronous check-and-set per event loop) and
+ *     assigns a unique `reservation_id`.
+ *   - A reservation counts against the daily cap from creation until it is
+ *     settled, failed, or expired; only `settle()` moves it to spent.
+ *   - `idempotencyKey` is the opt-in retry key: an active or settled reservation
+ *     for the same (agentId, idempotencyKey) is reported as duplicate and never
+ *     creates a second hold or a second authorization. When omitted, each
+ *     evaluation is a distinct transaction (backward compatible).
+ *   - Daily spend resets at 00:00 UTC (`utcDayKey`); active holds still count
+ *     until they expire/settle/fail regardless of the day boundary.
+ *   - Reservations expire after `ttlMs`; stale holds are reclaimed lazily on
+ *     every read/reserve and become state EXPIRED.
+ *
+ * Shared adapter contract (all methods async):
+ *   pending(agentId, { now }?) → amount string
+ *   spent(agentId, at?) → amount string (settled in the UTC day of `at`)
+ *   reserve(agentId, amount, { maxDaily, spentToday, idempotencyKey, requestId, reservationId, ttlMs, now })
+ *     → { reserved, reservationId?, duplicate?, state?, reason? }
+ *   markPending(reservationId, { now }?) → { ok, state?, reason? }
+ *   settle(reservationId, { amount?, now }?) → { ok, state?, amount?, reason? }
+ *   fail(reservationId, { reason?, now }?) → { ok, state?, reason? }
+ *   expireStale({ now }?) → { expired, now }
+ *   lookup(agentId, requestId) → record | null (idempotency lookup)
+ *   get(reservationId) → record | null
+ *   list(agentId) → record[]
+ *   release(reservationId | agentId, amount?) → legacy compatibility
  */
-export function createInMemorySpendLedger({ ttlMs = 300_000 } = {}) {
-  const entries = new Map(); // agentId -> [{ amount: bigint, expiresAt }]
+export const RESERVATION_STATES = Object.freeze({
+  CREATED: 'CREATED',
+  RESERVED: 'RESERVED',
+  PENDING: 'PENDING',
+  SETTLED: 'SETTLED',
+  FAILED: 'FAILED',
+  EXPIRED: 'EXPIRED'
+});
 
-  const prune = (agentId) => {
-    const list = entries.get(agentId);
-    if (!list) return [];
-    const now = Date.now();
-    const live = list.filter((e) => e.expiresAt > now);
-    if (live.length > 0) entries.set(agentId, live);
-    else entries.delete(agentId);
-    return live;
+const ACTIVE_RESERVATION_STATES = new Set([
+  RESERVATION_STATES.RESERVED,
+  RESERVATION_STATES.PENDING
+]);
+
+function normalizeClock(now) {
+  return typeof now === 'function' ? now : () => Number(now);
+}
+
+function utcDayKey(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function cloneRecord(record) {
+  return { ...record, history: Array.isArray(record.history) ? record.history.map((h) => ({ ...h })) : [] };
+}
+
+function createLedgerCore({ ttlMs = 300_000, now = Date.now, load = null, save = null } = {}) {
+  const clock = normalizeClock(now);
+  const records = new Map();
+
+  if (typeof load === 'function') {
+    const loaded = load() ?? [];
+    for (const record of loaded) {
+      if (record && record.id) records.set(record.id, { ...record, history: Array.isArray(record.history) ? record.history : [] });
+    }
+  }
+
+  const persist = () => {
+    if (typeof save === 'function') {
+      save([...records.values()].map(cloneRecord));
+    }
   };
 
-  return {
-    async pending(agentId) {
-      return prune(agentId).reduce((sum, e) => sum + e.amount, 0n).toString();
+  const nowMs = () => Number(clock());
+
+  const pruneInternal = (t) => {
+    let expired = 0;
+    for (const record of records.values()) {
+      if (ACTIVE_RESERVATION_STATES.has(record.state) && record.expiresAt <= t) {
+        record.state = RESERVATION_STATES.EXPIRED;
+        record.expiredAt = t;
+        record.history.push({ state: RESERVATION_STATES.EXPIRED, at: t });
+        expired += 1;
+      }
+    }
+    if (expired > 0) persist();
+    return expired;
+  };
+
+  const activeAmount = (agentId) => {
+    let sum = 0n;
+    for (const record of records.values()) {
+      if (record.agentId === agentId && ACTIVE_RESERVATION_STATES.has(record.state)) {
+        sum += BigInt(record.amount);
+      }
+    }
+    return sum;
+  };
+
+  const settledAmount = (agentId, dayKey) => {
+    let sum = 0n;
+    for (const record of records.values()) {
+      if (record.agentId === agentId
+        && record.state === RESERVATION_STATES.SETTLED
+        && record.settledDay === dayKey) {
+        sum += BigInt(record.settledAmount ?? record.amount);
+      }
+    }
+    return sum;
+  };
+
+  const findLiveByRequest = (agentId, idempotencyKey) => {
+    let found = null;
+    for (const record of records.values()) {
+      if (record.agentId !== agentId || record.idempotencyKey !== idempotencyKey) continue;
+      if (!ACTIVE_RESERVATION_STATES.has(record.state) && record.state !== RESERVATION_STATES.SETTLED) continue;
+      if (!found || record.createdAt >= found.createdAt) found = record;
+    }
+    return found;
+  };
+
+  const failInternal = (record, t, reason) => {
+    record.state = RESERVATION_STATES.FAILED;
+    record.failedAt = t;
+    if (reason) record.failReason = reason;
+    record.history.push({ state: RESERVATION_STATES.FAILED, at: t });
+    persist();
+    return { ok: true, state: RESERVATION_STATES.FAILED };
+  };
+
+  const core = {
+    async pending(agentId, opts = {}) {
+      const t = opts?.now ?? nowMs();
+      pruneInternal(t);
+      return activeAmount(agentId).toString();
     },
-    // The body runs synchronously before the returned promise is created, so
-    // check-and-set is atomic within a single event-loop turn.
-    async reserve(agentId, amount, { maxDaily, spentToday = '0' } = {}) {
-      const a = BigInt(String(amount));
-      const max = BigInt(String(maxDaily ?? 0));
-      const base = BigInt(String(spentToday ?? 0));
-      const list = prune(agentId);
-      const held = list.reduce((sum, e) => sum + e.amount, 0n);
-      if (max > 0n && base + held + a > max) {
+
+    async spent(agentId, at) {
+      const t = typeof at === 'object' && at !== null
+        ? (at.now ?? nowMs())
+        : (at !== undefined ? Number(at) : nowMs());
+      pruneInternal(t);
+      return settledAmount(agentId, utcDayKey(t)).toString();
+    },
+
+    // Body executes synchronously before the returned promise, so check-and-set
+    // is atomic within one event-loop turn (single-process reference).
+    async reserve(agentId, amount, opts = {}) {
+      const t = opts.now ?? nowMs();
+      pruneInternal(t);
+      const amountStr = atomicAmount(amount, 'reservation amount').toString();
+      const idempotencyRaw = opts.idempotencyKey;
+      const idempotencyKey = idempotencyRaw != null && String(idempotencyRaw).length > 0
+        ? String(idempotencyRaw)
+        : null;
+      const requestId = opts.requestId != null && String(opts.requestId).length > 0
+        ? String(opts.requestId)
+        : null;
+
+      if (idempotencyKey) {
+        const existing = findLiveByRequest(agentId, idempotencyKey);
+        if (existing) {
+          return {
+            reserved: false,
+            duplicate: true,
+            reservationId: existing.id,
+            state: existing.state,
+            reason: `duplicate idempotency key "${idempotencyKey}" already ${existing.state} (reservation ${existing.id})`
+          };
+        }
+      }
+
+      const a = BigInt(amountStr);
+      const max = BigInt(String(opts.maxDaily ?? 0));
+      const base = BigInt(String(opts.spentToday ?? '0'));
+      const settled = settledAmount(agentId, utcDayKey(t));
+      const held = activeAmount(agentId);
+      if (max > 0n && base + settled + held + a > max) {
         return {
           reserved: false,
-          reason: `daily cap: ${base + held + a} > maxDaily ${max} (in-flight reservations counted)`,
+          reason: `daily cap: ${base + settled + held + a} > maxDaily ${max} (settled + in-flight reservations counted)`
         };
       }
-      list.push({ amount: a, expiresAt: Date.now() + ttlMs });
-      entries.set(agentId, list);
-      return { reserved: true };
+
+      const id = opts.reservationId != null ? String(opts.reservationId) : `rsv_${crypto.randomUUID()}`;
+      if (records.has(id)) {
+        return { reserved: false, reason: `reservation id collision: ${id}` };
+      }
+      const record = {
+        id,
+        agentId,
+        amount: amountStr,
+        state: RESERVATION_STATES.RESERVED,
+        createdAt: t,
+        expiresAt: t + (opts.ttlMs != null ? Number(opts.ttlMs) : ttlMs),
+        idempotencyKey,
+        requestId,
+        dayKey: utcDayKey(t),
+        history: [
+          { state: RESERVATION_STATES.CREATED, at: t },
+          { state: RESERVATION_STATES.RESERVED, at: t }
+        ]
+      };
+      records.set(id, record);
+      persist();
+      return { reserved: true, reservationId: id, state: RESERVATION_STATES.RESERVED, duplicate: false };
     },
-    async release(agentId, amount) {
-      const list = entries.get(agentId);
-      if (!list) return;
-      const a = BigInt(String(amount));
-      const i = list.findIndex((e) => e.amount === a);
-      if (i >= 0) list.splice(i, 1);
-      if (list.length === 0) entries.delete(agentId);
+
+    async markPending(reservationId, opts = {}) {
+      const t = opts.now ?? nowMs();
+      pruneInternal(t);
+      const record = records.get(reservationId);
+      if (!record) return { ok: false, reason: 'unknown reservation' };
+      if (record.state === RESERVATION_STATES.PENDING) return { ok: true, state: RESERVATION_STATES.PENDING, duplicate: true };
+      if (record.state !== RESERVATION_STATES.RESERVED) {
+        return { ok: false, state: record.state, reason: `cannot transition ${record.state} -> PENDING` };
+      }
+      record.state = RESERVATION_STATES.PENDING;
+      record.pendingAt = t;
+      record.history.push({ state: RESERVATION_STATES.PENDING, at: t });
+      persist();
+      return { ok: true, state: RESERVATION_STATES.PENDING };
     },
+
+    async settle(reservationId, opts = {}) {
+      const t = opts.now ?? nowMs();
+      pruneInternal(t);
+      const record = records.get(reservationId);
+      if (!record) return { ok: false, reason: 'unknown reservation' };
+      if (record.state === RESERVATION_STATES.SETTLED) {
+        return { ok: true, state: RESERVATION_STATES.SETTLED, duplicate: true, amount: record.settledAmount ?? record.amount };
+      }
+      if (!ACTIVE_RESERVATION_STATES.has(record.state)) {
+        return { ok: false, state: record.state, reason: `cannot settle ${record.state}` };
+      }
+      let actual = record.amount;
+      if (opts.amount !== undefined) {
+        actual = atomicAmount(opts.amount, 'settle amount').toString();
+        if (BigInt(actual) > BigInt(record.amount)) {
+          return { ok: false, state: record.state, reason: 'settle amount exceeds reserved amount' };
+        }
+      }
+      record.state = RESERVATION_STATES.SETTLED;
+      record.settledAt = t;
+      record.settledDay = utcDayKey(t);
+      record.settledAmount = actual;
+      record.history.push({ state: RESERVATION_STATES.SETTLED, at: t });
+      persist();
+      return { ok: true, state: RESERVATION_STATES.SETTLED, amount: actual };
+    },
+
+    async fail(reservationId, opts = {}) {
+      const t = opts.now ?? nowMs();
+      pruneInternal(t);
+      const record = records.get(reservationId);
+      if (!record) return { ok: false, reason: 'unknown reservation' };
+      if (record.state === RESERVATION_STATES.FAILED) return { ok: true, state: RESERVATION_STATES.FAILED, duplicate: true };
+      if (!ACTIVE_RESERVATION_STATES.has(record.state)) {
+        return { ok: false, state: record.state, reason: `cannot fail ${record.state}` };
+      }
+      return failInternal(record, t, opts.reason);
+    },
+
+    async expireStale(opts = {}) {
+      const t = opts.now ?? nowMs();
+      const expired = pruneInternal(t);
+      return { expired, now: t };
+    },
+
+    async get(reservationId) {
+      const t = nowMs();
+      pruneInternal(t);
+      const record = records.get(reservationId);
+      return record ? cloneRecord(record) : null;
+    },
+
+    async lookup(agentId, idempotencyKey) {
+      if (idempotencyKey == null || String(idempotencyKey).length === 0) return null;
+      const t = nowMs();
+      pruneInternal(t);
+      const record = findLiveByRequest(agentId, String(idempotencyKey));
+      return record ? cloneRecord(record) : null;
+    },
+
+    async list(agentId) {
+      const t = nowMs();
+      pruneInternal(t);
+      return [...records.values()].filter((r) => r.agentId === agentId).map(cloneRecord);
+    },
+
+    // Legacy compatibility: release(reservationId) or release(agentId, amount).
+    async release(agentIdOrId, amount) {
+      const t = nowMs();
+      if (records.has(agentIdOrId)) {
+        const record = records.get(agentIdOrId);
+        if (ACTIVE_RESERVATION_STATES.has(record.state)) return failInternal(record, t, 'released');
+        return { ok: false, state: record.state, reason: `cannot release ${record.state}` };
+      }
+      pruneInternal(t);
+      const live = [...records.values()].filter(
+        (r) => r.agentId === agentIdOrId && ACTIVE_RESERVATION_STATES.has(r.state)
+      );
+      const target = amount !== undefined
+        ? live.find((r) => BigInt(r.amount) === BigInt(String(amount)))
+        : live[0];
+      if (!target) return { ok: false, reason: 'no matching active reservation' };
+      return failInternal(target, t, 'released');
+    }
   };
+
+  return core;
+}
+
+export function createInMemorySpendLedger({ ttlMs = 300_000, now = Date.now } = {}) {
+  return createLedgerCore({ ttlMs, now });
+}
+
+/**
+ * Durable single-host reference ledger backed by a JSON file (atomic rename on
+ * each write). Multiple *processes* writing the same file concurrently are NOT
+ * coordinated — use a Redis/database adapter for true multi-instance sharing;
+ * this implementation exists to show restart persistence and the interface.
+ */
+export function createFileSpendLedger(filePath, { ttlMs = 300_000, now = Date.now } = {}) {
+  const load = () => {
+    if (!fs.existsSync(filePath)) return [];
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.trim()) return [];
+    const parsed = JSON.parse(raw);
+    const records = Array.isArray(parsed) ? parsed : parsed?.records;
+    if (!Array.isArray(records)) {
+      throw new Error(`spend ledger file ${filePath} is malformed`);
+    }
+    return records;
+  };
+  const save = (list) => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      records: list
+    }, null, 2));
+    fs.renameSync(tmp, filePath);
+  };
+  return createLedgerCore({ ttlMs, now, load, save });
 }
 
 /**
@@ -257,8 +556,9 @@ function settlementBindingErrors(snapshot, settlement) {
  * @returns {{ evaluatePayment: Function, agentId: string }}
  */
 export function createX402Guardrail(options = {}) {
-  const { agentId, policy, spentToday, sign, snapshotTtlMs = 300_000, spendLedger } = options;
-  const ledger = spendLedger || createInMemorySpendLedger({ ttlMs: snapshotTtlMs });
+  const { agentId, policy, spentToday, sign, snapshotTtlMs = 300_000, spendLedger, now } = options;
+  const clock = typeof now === 'function' ? now : () => Date.now();
+  const ledger = spendLedger || createInMemorySpendLedger({ ttlMs: snapshotTtlMs, now: clock });
   if (!agentId || typeof agentId !== 'string') {
     throw new TypeError('agentId is required');
   }
@@ -284,13 +584,18 @@ export function createX402Guardrail(options = {}) {
    * @param {string} [payment.chain] chain/network identifier
    * @param {string} [payment.purpose] free-text purpose for the audit trail
    * @param {string} [payment.requestId] caller correlation id (x402 request)
-   * @returns {Promise<object>} { decision, tier?, reason?, snapshot?, signature? }
+   * @param {string} [payment.idempotencyKey] retry key; duplicates are rejected
+   *   without a second hold/authorization (retry after FAILED/EXPIRED is allowed)
+   * @returns {Promise<object>} { decision, tier?, reason?, snapshot?, signature?, reservationId? }
    */
   async function evaluatePayment(payment) {
     if (!payment || typeof payment !== 'object') {
       return { decision: DECISIONS.DENY, reason: 'malformed payment (fail-closed)' };
     }
-    const { amount, payTo, asset, chain, purpose, requestId } = payment;
+    const { amount, payTo, asset, chain, purpose, requestId, idempotencyKey } = payment;
+    const retryKey = idempotencyKey != null && String(idempotencyKey).length > 0
+      ? String(idempotencyKey)
+      : null;
     if (payTo == null || typeof payTo !== 'string' || payTo.length === 0) {
       return { decision: DECISIONS.DENY, reason: 'payTo required — unaddressed value transfer cannot be authorized' };
     }
@@ -307,22 +612,58 @@ export function createX402Guardrail(options = {}) {
       return { decision: DECISIONS.DENY, reason: scoping.reason, policyScoped: scoping.scoped };
     }
 
+    // P0-3: identify a retried transaction BEFORE the cap verdict. A duplicate
+    // idempotencyKey must be reported as such even when the original hold
+    // already fills the daily cap (and must never reserve a second hold or
+    // issue a second authorization).
+    if (retryKey && typeof ledger.lookup === 'function') {
+      let existing;
+      try {
+        existing = await ledger.lookup(agentId, retryKey);
+      } catch (err) {
+        return { decision: DECISIONS.DENY, reason: `spend ledger unavailable: ${err.message} (fail-closed)` };
+      }
+      if (existing) {
+        return {
+          decision: DECISIONS.DENY,
+          reason: `duplicate idempotency key "${retryKey}" already ${existing.state} (reservation ${existing.id})`,
+          duplicate: true,
+          reservationId: existing.id,
+          reservationState: existing.state
+        };
+      }
+    }
+
     let spent = '0';
     if (typeof spentToday === 'function') {
       spent = await spentToday(agentId);
+    }
+
+    // P0-3: the ledger's own settled total for the current UTC day is
+    // authoritative alongside any caller-supplied spentToday (fail-safe: both
+    // are counted, so a stale/lost caller total cannot widen the cap).
+    let ledgerSettled = '0';
+    try {
+      if (typeof ledger.spent === 'function') ledgerSettled = await ledger.spent(agentId, clock());
+    } catch (err) {
+      return { decision: DECISIONS.DENY, reason: `spend ledger unavailable: ${err.message} (fail-closed)` };
     }
 
     // P0-4: in-flight reservations count as already spent, so concurrent
     // evaluations cannot collectively exceed maxDaily (check-then-act fix).
     let pending = '0';
     try {
-      if (typeof ledger.pending === 'function') pending = await ledger.pending(agentId);
+      if (typeof ledger.pending === 'function') pending = await ledger.pending(agentId, { now: clock() });
     } catch (err) {
       return { decision: DECISIONS.DENY, reason: `spend ledger unavailable: ${err.message} (fail-closed)` };
     }
     let totalSpent;
     try {
-      totalSpent = (BigInt(String(spent ?? 0)) + BigInt(String(pending ?? 0))).toString();
+      totalSpent = (
+        BigInt(String(spent ?? 0))
+        + BigInt(String(ledgerSettled ?? 0))
+        + BigInt(String(pending ?? 0))
+      ).toString();
     } catch {
       return { decision: DECISIONS.DENY, reason: 'invalid spend totals (fail-closed)' };
     }
@@ -356,29 +697,41 @@ export function createX402Guardrail(options = {}) {
     // producing evidence. A denied reservation means another (concurrent)
     // evaluation already consumed the headroom — fail closed.
     let reservation = null;
+    let reservationId = null;
     if (spendConfig.type === 'limit') {
       try {
         reservation = await ledger.reserve(agentId, amount, {
           maxDaily: spendConfig.maxDaily,
           spentToday: spent,
+          idempotencyKey: retryKey,
+          requestId: requestId ?? null,
+          ttlMs: snapshotTtlMs,
+          now: clock(),
         });
       } catch (err) {
         return { decision: DECISIONS.DENY, reason: `spend reservation failed: ${err.message} (fail-closed)` };
       }
       if (!reservation || reservation.reserved === false) {
-        return {
+        const denied = {
           decision: DECISIONS.DENY,
           tier: verdict.tier,
           reason: reservation?.reason || 'daily-cap reservation denied (fail-closed)',
         };
+        if (reservation?.duplicate) {
+          denied.duplicate = true;
+          denied.reservationId = reservation.reservationId ?? null;
+          denied.reservationState = reservation.state ?? null;
+        }
+        return denied;
       }
+      reservationId = reservation.reservationId ?? null;
     }
 
     // Small-auto (or unlimited): build the signed authorization snapshot.
     // The snapshot is SELF-CONTAINED evidence: signature embedded as a field
     // (excluded from the signed preimage), while also returned at top level
     // for callers that prefer the pair form.
-    const at = Date.now();
+    const at = clock();
     const snapshot = {
       v: GUARDRAIL_VERSION,
       kind: 'x402.payment.authorization',
@@ -401,9 +754,17 @@ export function createX402Guardrail(options = {}) {
     try {
       signature = await sign(preimage);
     } catch (err) {
-      // Evidence production failed — give the daily headroom back.
+      // Evidence production failed — mark the reservation FAILED and give the
+      // daily headroom back. Legacy minimal ledgers without fail() still get
+      // the old release(agentId, amount) call.
       if (reservation?.reserved) {
-        try { await ledger.release(agentId, amount); } catch { /* expiration will reclaim it */ }
+        try {
+          if (reservationId && typeof ledger.fail === 'function') {
+            await ledger.fail(reservationId, { reason: 'evidence signing failed', now: clock() });
+          } else if (typeof ledger.release === 'function') {
+            await ledger.release(agentId, amount);
+          }
+        } catch { /* expiration will reclaim it */ }
       }
       throw err;
     }
@@ -414,11 +775,42 @@ export function createX402Guardrail(options = {}) {
       tier: verdict.tier,
       snapshot,
       signature,
-      snapshotPreimage: preimage
+      snapshotPreimage: preimage,
+      reservationId,
+      reservationState: reservation?.state ?? null
     };
   }
 
-  return { agentId, evaluatePayment };
+  function requireLedgerMethod(name) {
+    if (typeof ledger[name] !== 'function') {
+      throw new TypeError(`spend ledger does not implement ${name}()`);
+    }
+    return (...args) => ledger[name](...args);
+  }
+
+  async function markPending(reservationId, opts = {}) {
+    return requireLedgerMethod('markPending')(reservationId, { now: clock(), ...opts });
+  }
+
+  async function settle(reservationId, opts = {}) {
+    return requireLedgerMethod('settle')(reservationId, { now: clock(), ...opts });
+  }
+
+  async function fail(reservationId, opts = {}) {
+    return requireLedgerMethod('fail')(reservationId, { now: clock(), ...opts });
+  }
+
+  async function expireStale(nowOverride) {
+    return requireLedgerMethod('expireStale')({
+      now: nowOverride !== undefined ? nowOverride : clock()
+    });
+  }
+
+  async function getReservation(reservationId) {
+    return requireLedgerMethod('get')(reservationId);
+  }
+
+  return { agentId, evaluatePayment, markPending, settle, fail, expireStale, getReservation };
 }
 
 /**
@@ -439,19 +831,64 @@ export function withGuardrail(guardrail, doPayment) {
     if (evaluation.decision !== DECISIONS.ALLOW) {
       return { allowed: false, evaluation };
     }
+    const reservationId = evaluation.reservationId ?? null;
+
     // P0-2: the payment object can be mutated while evaluatePayment() awaits
     // an async signer. Re-check it against the authorized snapshot before it
     // is handed to doPayment — a mismatch must never reach settlement.
     const mismatches = compareBindingFields(evaluation.snapshot, payment ?? {});
     if (mismatches.length > 0) {
+      if (reservationId && typeof guardrail.fail === 'function') {
+        try { await guardrail.fail(reservationId, { reason: 'payment mutated before execution' }); } catch { /* best effort */ }
+      }
       return {
         allowed: false,
         evaluation,
         reason: `payment does not match authorization snapshot: ${mismatches.join('; ')} (fail-closed)`
       };
     }
-    const response = await doPayment({ ...payment, authorization: evaluation.snapshot, signature: evaluation.signature });
-    return { allowed: true, evaluation, response };
+
+    // P0-3: RESERVED -> PENDING before execution; a reservation that cannot
+    // transition (expired/unknown) must not proceed.
+    if (reservationId && typeof guardrail.markPending === 'function') {
+      const pendingResult = await guardrail.markPending(reservationId);
+      if (!pendingResult || pendingResult.ok !== true) {
+        return {
+          allowed: false,
+          evaluation,
+          reason: `reservation cannot enter PENDING: ${pendingResult?.reason ?? pendingResult?.state ?? 'unknown'}`
+        };
+      }
+    }
+
+    let response;
+    try {
+      response = await doPayment({ ...payment, authorization: evaluation.snapshot, signature: evaluation.signature });
+    } catch (err) {
+      if (reservationId && typeof guardrail.fail === 'function') {
+        try { await guardrail.fail(reservationId, { reason: 'payment execution failed' }); } catch { /* best effort */ }
+      }
+      throw err;
+    }
+
+    // Settlement confirmation: only now does the hold become spent.
+    let settlement = null;
+    if (reservationId && typeof guardrail.settle === 'function') {
+      try {
+        settlement = await guardrail.settle(reservationId);
+      } catch (err) {
+        settlement = { ok: false, reason: err.message };
+      }
+      if (!settlement || settlement.ok !== true) {
+        return {
+          allowed: false,
+          evaluation,
+          response,
+          reason: `settlement confirmation failed: ${settlement?.reason ?? settlement?.state ?? 'unknown'}`
+        };
+      }
+    }
+    return { allowed: true, evaluation, response, settlement };
   };
 }
 
@@ -602,8 +1039,10 @@ export async function verifySettlement(snapshot, settlement, options = {}) {
 export default {
   GUARDRAIL_VERSION,
   DECISIONS,
+  RESERVATION_STATES,
   createX402Guardrail,
   createInMemorySpendLedger,
+  createFileSpendLedger,
   createInMemoryNonceRegistry,
   verifySnapshot,
   verifySettlement,
