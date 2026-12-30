@@ -154,6 +154,7 @@ mcp-server audit/rotation subset: tests 73, pass 73, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + metrics-sprint7 11）
 mcp-server full: tests 277, pass 256, fail 21（基线 artifact 失败，无新增）
 check-guardrail-examples.mjs: all 6 guardrail examples passed
+root npm test 汇总: tests 816, pass 787, fail 29（29 均为基线陈旧 artifact 失败，无新增）
 ```
 
 ## 6. 约束确认

@@ -1,0 +1,98 @@
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮）
+
+> 日期：2026-12-30
+> 分支：`security/p0-remediation`（本地提交，**未推送远程**）
+> 范围：`aegis-vault`（`NexusGenesis` 未修改）
+> 约束：只做安全修复、不扩展功能；修改前先复现/先失败；未删除或篡改原有失败测试；未执行真实链上支付/部署/生产配置变更；未提交 `main`。
+
+## 0. 提交记录
+
+| 提交 | 内容 |
+|---|---|
+| `ced454d` | 记录整改前基线（`SECURITY_BASELINE.md`） |
+| `98f2e43` | 第一轮 P0-1 / P0-2：AP2 mandate 与 x402 settlement 绑定授权快照 |
+| `a07db38` | 第二轮 P0-3：x402 预算预占账本状态机、幂等、持久化、过期回收 |
+| `8167cac` | 第三轮 P1-1 ~ P1-4：Signer 威胁模型纠偏、PQC 评估、白名单 fail-closed、链安全等级元数据 |
+| `49462ee` | 第四轮 P1-5：审计事件标识/顺序/重复防护/写失败 fail-closed/多实例锁/checkpoint 与锚定截断检测 |
+
+## 1. 修复总表
+
+| 项 | 问题 | 状态（五级口径） | 主要修改文件 | 主要测试 |
+|---|---|---|---|---|
+| P0-1 | AP2 Mandate 金额/币种/资产/收款人/链未绑定授权快照 | **TESTED**（Node 攻击测试通过；未做外部安全评审） | `packages/guardrail-ap2/src/index.js` | `guardrail-ap2/test/security-attack.test.js`（10）+ 既有 13 |
+| P0-2 | x402 授权快照与实际结算请求未绑定；签名窗口篡改；重放 | **TESTED** | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-attack.test.js`（15） |
+| P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失 | **TESTED**（文件账本为参考实现） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11） |
+| P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程 | **TESTED**（父进程完全失陷 **NOT ADDRESSED**） | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4） |
+| P1-2 | PQC 根身份与链上地址绑定不足 | **SPECIFIED/评估交付**（未改协议） | `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
+| P1-3 | 空白名单/缺失白名单语义 fail-open | **JS: TESTED；Solidity: IMPLEMENTED（未编译验证）** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4） |
+| P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1） |
+| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`chain-eth/test/security-audit-hook.test.js`（2） |
+
+## 2. 逐项修改前后
+
+### P0-1 AP2 Mandate 绑定（`98f2e43`）
+
+- **修改前**：`toCheckoutMandate()` 可用 `ctx.total` 覆盖授权金额；`verifyCosignature()` 不比对 Mandate 字段与授权快照；`contents` 不校验合计；金额用松散 `String()`。
+- **修改后**：新增整数原子单位解析，拒绝浮点；`checkout.total` 强制来自 `snapshot.amount`；`ctx.total` 不一致直接抛错；`contents` 合计必须等于授权金额；`bind()` 签名前校验；`verifyCosignature()` 验证端二次比对 `payment_details.total/currency/recipient/chain`、`checkout.total/contents`。
+- **测试**：10 个攻击用例（100→101/1000、明细合计、重签名后改金额/币种/收款人/资产/链等）均先红后绿；`guardrail-ap2` 23/23 pass。
+
+### P0-2 x402 结算绑定（`98f2e43`）
+
+- **修改前**：`verifySnapshot()` 只验快照自身；`withGuardrail()` 在签名 await 窗口可能把被篡改的 `payment` 交给 `doPayment()`；无统一结算验证入口；mismatch 可能误耗 nonce。
+- **修改后**：新增 `compareBindingFields` / `settlementBindingErrors` / 导出 `verifySettlement(snapshot, settlement, opts)`；逐字段比对 `agentId/amount/asset/payTo/chain/purpose/requestId/nonce/expiresAt`；`verifySnapshot(...,{consumeNonce:false})` 通过后才消费 nonce（mismatch 不耗 nonce）；`withGuardrail()` 在 `doPayment` 前复核 payment 与快照，篡改则释放预占/拒绝。
+- **测试**：15 个攻击用例（金额 100→101/1000、币种/资产/收款人/链/requestId/agentId/purpose/nonce 替换、过期、重复结算、异步窗口篡改）通过；`guardrail-x402` 共 60/60 pass。
+
+### P0-3 x402 预算状态机/账本（`a07db38`）
+
+- **修改前**：日预算读后写存在并发双花窗口；无 `reservation_id`/状态机；重试无幂等；账本仅内存，重启丢失；失败/超时不释放。
+- **修改后**：
+  - `RESERVATION_STATES = CREATED/RESERVED/PENDING/SETTLED/FAILED/EXPIRED`，新增 `createInMemorySpendLedger` / `createFileSpendLedger`（JSON + 原子 rename；注明多进程需外部适配器）。
+  - `reserve/markPending/settle/fail/expireStale/get/list/lookup`；显式 `idempotencyKey` 重复返回 DENY `duplicate` 并带原 `reservationId`，不重复占用/不二次授权；FAILED/EXPIRED 可重试；活跃预占跨日仍占用；TTL 懒回收；日额度 UTC 00:00 重置，可按结算日归桶。
+  - `createX402Guardrail` 支持注入时钟 `now`；`withGuardrail` 支付前 PENDING、成功 settle、异常/篡改 fail 释放。
+- **测试**：11 个并发/幂等/重启/超时/跨日/withGuardrail 用例通过；x402 60/60 pass。
+
+### P1-1 Signer Worker 诚实威胁模型（`8167cac`）
+
+- **修改前**：源码声称隔离已解决父进程完全失陷；错误响应可能回显密码；init 失败可能遗留 worker 进程。
+- **修改后**：`SIGNER_SECURITY_MODEL = { parentCompromiseConfidentiality: 'not-addressed', kmsBacked: false }`；源码注释改为 TRUST BOUNDARY，明确父进程失陷时 spawn 持有 envelope + password 可离线解密，**未解决**；新增 `redactSignerSecrets` 脱敏密码/长 hex；`SignerHandle` stderr 脱敏；init 失败/超时 `SIGKILL` worker 并清理；init 后 best-effort 清空 password。
+- **测试**：4 个用例 + 既有回归，`agent-keys` 176/176 pass。
+
+### P1-2 PQC 身份绑定评估（`8167cac`，仅文档）
+
+- 新增 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`：链上只认 secp256k1 `ecrecover`，不能证明 PQC 根派生；缺根身份注册/轮换/全局撤销；比较方案 A 维持现状 / B `RootIdentityRecord`（推荐，未实现）/ C 链上 ML-DSA（1.2M–9.7M gas/次，暂不部署）。
+- **未修改**协议、密钥格式、派生逻辑。
+
+### P1-3 白名单 fail-closed（`8167cac`）
+
+- **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
+- **修改后**：
+  - 四状态 `unconfigured / deny-all / open / allowlist`。
+  - `guardrail-x402`：空数组 deny-all；`['*']` 显式开放；`requireScoping:true` 或 `NODE_ENV=production` 时未配置拒绝（默认非生产兼容 legacy）。
+  - `chain-eth` JS：缺失/null/空数组归一 `[]`（deny-all）；`*` 显式开放。
+  - Solidity：空数组返回 `false`；字符串维度 `keccak256("*")`；地址维度 `"*"` 映射保留哨兵 `address(uint160(1))`；新增注释/常量。**本机无 forge，未编译未测试，待 CI 验证**。
+- **测试**：guardrail 4 + chain-eth 4 通过；chain-eth 全量 99/91/8（8 为基线 artifact）。
+
+### P1-4 EVM/Solana 安全等级（`8167cac`）
+
+- **修改前**：无机器可读模型，Solana 软约束易被误述为等价保护。
+- **修改后**：`chain-sol` 导出 `CHAIN_SECURITY_MODEL`（`off-chain-soft`，`onChainHardLimits/onChainWhitelist/onChainReplayProtection` 全 false）；`chain-eth` 导出 `CHAIN_SECURITY_MODEL`（`on-chain-hard`，全 true）；新增 `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`。
+- **测试**：chain-sol 7/7、chain-eth 模型断言通过。**未实现 Solana 链上 Program/PDA 强制**（明确列为未解决）。
+
+### P1-5 审计日志完整性（`49462ee`）
+
+- **修改前**：无 `eventId/seq/agentId/authorizationId/txId/eventType`；落盘失败 `catch {}` 静默吞掉；注释声明多进程不支持；无重复事件防护；尾部删除 legacy 校验 `ok:true`；`verifyAuditAgainstAnchors` 不能严格识别尾部截断；撤销/冻结无审计钩子。
+- **修改后**：
+  - 保持 `AUDIT_SCHEMA` 旧键集合不变；新增 `AUDIT_EVENT_FIELDS` / `validateAuditEvent`；`recordAudit` 注入 UUID `eventId`、`seq`（严格 +1）、`timestamp`、`instanceId`，补齐身份字段默认 null；调用方传入 `eventId` 可做幂等重试，重复抛 `AUDIT_DUPLICATE_EVENT`（内存 + 跨卷磁盘查重）。
+  - 写失败抛 `AuditError(AUDIT_WRITE_FAILED)`，不进入内存环、不推进链；尾行损坏响亮告警并从新链头续写（校验器仍报告损坏）；新增 `assertAuditWritable` / `AUDIT_REQUIRE_DURABLE` / `AUDIT_FAILURE_POLICY` / `isCriticalAuditEvent`；`server.js` 在 setup 部署/注册前与 execute 广播前预检，审计不可用即停止。
+  - 多实例：`mkdir` 原子目录锁（含超时/陈旧锁清理）+ 锁内重读文件尾续链。
+  - checkpoint sidecar `${file}.checkpoint` + `verifyAuditIntegrity` 跨 `.1`/当前卷校验 hash/prevHash/seq/eventId 并比对 checkpoint/expected tail/count，检测修改、中间/尾部删除、插入、重排、序号乱序、重复事件；legacy `verifyAuditHashChain` 尾部删除语义不变；`verifyAuditAgainstAnchors({strictTail})` 支持严格截断告警。
+  - `server.js` 所有 `recordAudit` 补齐 `eventType/agentId/authorizationId/txId`；`SmartAccount` 增加可选审计钩子，`registerSession/revokeSession/pause/resume/freeze/unfreeze/emergencyReduceLimit` 在状态变更前写审计，钩子抛错则操作不生效。
+- **测试**：新增 14 个 `mcp-server` 用例 + 2 个 `chain-eth` 用例；审计/轮转子集 73/73 pass；全量 `mcp-server` 277/256/21（21 为基线 artifact 失败，无新增）。
+
+## 3. 约束与回滚说明
+
+- 所有改动均在 `security/p0-remediation` 分支本地提交；未推送远程，未触碰 `main`。
+- 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
+- 未安装 Foundry；未执行 Solidity 合约测试；未执行真实链上支付/部署。
+- 回滚方式：按提交逆序 `git revert 49462ee 8167cac a07db38 98f2e43`（仅在有明确审批时执行）。
+- 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
