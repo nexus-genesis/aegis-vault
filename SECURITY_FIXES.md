@@ -18,6 +18,7 @@
 | `decc93c` | 任务 1：pinned solc 0.8.24 编译、Foundry v1.11.0 验证 P1-3 Solidity 白名单（97/97）并重建 artifact 清除 29 个基线失败 |
 | `e59ad83` | 任务 2：SQLite 多实例共享预算账本 `createSqliteSpendLedger`（同机多进程 WAL + `BEGIN IMMEDIATE`） |
 | `ec709cf` | 任务 3：`ChainConnection` 特权操作广播前审计（fail-closed）+ 生产审计配置 preflight |
+| `c0c03fe` | 任务 4：PQC 根身份方案 B（链下 ML-DSA 记录 + 独立 `RootIdentityRegistry`） |
 
 ## 1. 修复总表
 
@@ -29,7 +30,7 @@
 | P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程 | **TESTED**（父进程完全失陷 **NOT ADDRESSED**） | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4） |
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
-| P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1） |
+| P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
 | P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
 
 ## 2. 逐项修改前后
@@ -85,6 +86,16 @@
   - **诚实边界**：现有 ETH 派生以 PQC 私钥哈希为种子，公钥无法反推地址，记录是“PQC 根私钥持有者签名的地址声明”，不是公钥确定性派生证明；链上 registry 是受信管理员清单；`SmartAccount` 不自动强制 session 地址等于记录地址；`revokeRootIdentity` 不替代 `revokeSession`；Solana 仍无链上 Program/PDA 约束。
 - **测试**：`contracts/solidity/test/RootIdentityRegistry.t.sol` 11 个（权限/参数校验/注册读取/重复/轮换/撤销/时间窗）；`packages/chain-eth/test/security-root-identity.test.js` 5 个（生成验证、字段篡改检测、过期/未生效、supersedes 纳入签名、registry 参数确定性）；Solidity 全量 **108/108 pass**，chain-eth **108/108 pass**，root Node **835/835 pass**。
 
+#### 任务 5 补充：Solana Program/PDA 链上硬约束（源码 + 单元测试；未部署/未 runtime 验证）
+
+- **修改前**：Solana 只有 ed25519 派生/签验，额度、白名单、过期、nonce 均为链下软约束；无 Program/PDA。
+- **修改后**（新增 `contracts/solana/aegis-guard`，Rust，`solana-program = 2.2.1`，`borsh = 1.5`，提交 `Cargo.lock`）：
+  - `src/state.rs`：`SessionState`（512B：owner/agent/vault/mint、`max_per_tx`、`max_daily`、`spent_today`、`day_index`、`issued_at`/`expires_at`、`last_nonce`、`revoked`/`frozen`、`allow_any_recipient`、最多 8 个白名单）；`GuardInstruction`（InitializeSession/ExecuteTransfer/RevokeSession/FreezeSession/ResumeSession/OwnerWithdraw）；稳定错误码 6000..6016。
+  - `src/policy.rs`：纯逻辑状态机——`initialize_session`（零地址/零限额/过期时间/白名单超限/零 session_id 拒绝）、`execute_transfer`（agent 签名、未撤销/未冻结、时间窗、非零金额、per-tx、UTC 日桶 `spent_today` 重置、`max_daily` 防溢出、`nonce > last_nonce`、白名单 fail-closed/显式 `allow_any_recipient`）、owner 撤销/冻结/解冻/提取（agent 调管理指令返回 `UnauthorizedOwner`）。
+  - `src/lib.rs`：`entrypoint!` 处理器；PDA `["session", session_id]`（状态账户）与 `["vault", session_id]`（SPL Token 账户，authority=session PDA）；`InitializeSession` 用 `system_instruction::create_account` + `invoke_signed` 创建 PDA 并初始化 vault token account；`ExecuteTransfer` 校验 token account（mint/owner/session PDA）、调用策略、`invoke_signed` 执行 SPL Token `Transfer`（tag 3）；`OwnerWithdraw` 仅允许 owner 提取到自己的 token account；占位 Program ID 部署前替换。
+  - **诚实边界**：仅 Rust 纯逻辑单元测试通过 + Program 编译通过；**未**用 `cargo-build-sbf` 构建 `.so`，**未**运行 `solana-program-test`/validator 端到端 CPI 测试，**未**部署；`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`（新增 `programSource`/`programDeployed:false` 字段），P1-4 仍保持打开。
+- **测试**：`contracts/solana/aegis-guard` `cargo test` **23/23 pass**（19 policy + 3 instruction + `test_id`；使用 MSYS2 MinGW gcc + Rust GNU 工具链本地执行，工具链未提交）；Node/Solidity 回归不变（Node 835/835、Solidity 108/108）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -128,5 +139,6 @@
 - 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3 及之前提交已推送至 `origin/security/p0-remediation`，任务 4 为本地提交（未推送）。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 4 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 5 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

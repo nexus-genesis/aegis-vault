@@ -1,7 +1,7 @@
 # EVM / Solana 安全约束矩阵（P1-4）
 
-> 日期：2026-12-30
-> 结论：两条链的保护等级**不同**，对外必须明确区分，不能把 Solana 的链下约束描述成链上强制。
+> 日期：2026-12-30（任务 5 更新：Solana Program/PDA 源码已实现并通过 Rust 单元测试；未在 Solana runtime 端到端验证、未部署）
+> 结论：两条链的**当前可依赖保护等级不同**，对外必须明确区分，不能把 Solana 的链下约束或未部署的 Program 源码描述成已生效的链上强制。
 
 ## 1. 约束对比
 
@@ -16,7 +16,7 @@
 | Nonce 防重放 | **链上硬强制** | **链下软约束**（仅 ed25519 签名，无链上 nonce 状态） |
 | 自我提权（改额度/加 owner/升级） | **链上拒绝**（`SELF_ESCALATION_ACTIONS`） | 不适用/无链上账户策略 |
 | 紧急制动（pause/freeze/revoke/reduce） | **链上强制** | 无链上机制（需链下控制） |
-| 根身份 PQC→地址绑定 | 链下声明 + owner 登记，无链上证明（P1-2） | 链下声明，无链上注册表（P1-2） |
+| 根身份 PQC→地址绑定 | 链下签名记录 + 独立 `RootIdentityRegistry`（任务 4；链上不验 ML-DSA、受信 `registryKey`、`SmartAccount` 未强制） | 链下声明，无 Program 内根身份注册表（P1-2 注册表不覆盖 Solana） |
 
 ## 2. 机器可读标记
 
@@ -33,18 +33,42 @@ SDK 导出 `CHAIN_SECURITY_MODEL`，调用方/UI 应据此展示，不得自行�
   contract: 'contracts/solidity/src/SmartAccount.sol'
 }
 
-// aegis-chain-sol
+// aegis-chain-sol（Program 源码已实现但未部署/未 runtime 验证，标签保持保守）
 {
   chain: 'sol',
   enforcementLevel: 'off-chain-soft',
   onChainHardLimits: false,
   onChainWhitelist: false,
-  onChainReplayProtection: false
+  onChainReplayProtection: false,
+  programSource: 'contracts/solana/aegis-guard',
+  programDeployed: false
 }
 ```
 
-## 3. Solana 后续可行方向（仅评估，本轮不实现）
+## 3. Solana Program/PDA 实现（任务 5，源码已实现；未部署/未 runtime 验证）
 
-- Program-owned PDA 作为会话/预算状态账户，由 Program 在指令执行前检查 `maxPerTx`、滚动窗口、白名单与 nonce；
-- 使用 SPL Token delegate/approve 加额度上限，但 delegate 仅能控制额度，无法表达复合白名单/时间窗口；
-- 在 Program/PDA 落地前，Solana 的所有额度/白名单/防重放约束必须被清楚标注为**链下软约束**；若链下服务被攻陷，Solana 路径没有最后一道链上强制层。
+路径：`contracts/solana/aegis-guard/`（Rust，`solana-program = 2.2.1`，`borsh = 1.5`）。
+
+| 项 | 实现 |
+|---|---|
+| 状态账户 | Program-owned PDA `["session", session_id]`（`SessionState`，512 字节） |
+| 资金账户 | PDA token account `["vault", session_id]`，authority = session PDA，由 Program 以 PDA 签名执行 SPL Token CPI |
+| 指令 | `InitializeSession`（owner）、`ExecuteTransfer`（agent，校验限额/白名单/过期/nonce 后 SPL transfer）、`RevokeSession`/`FreezeSession`/`ResumeSession`/`OwnerWithdraw`（owner） |
+| 链上强制的策略 | `max_per_tx`、`max_daily`（UTC 日桶，`Clock::unix_timestamp / 86400`）、`expires_at`/`issued_at`、`revoked`/`frozen`、`nonce > last_nonce`、白名单（空白名单 fail-closed；`allow_any_recipient=true` 才开放；最多 8 个）、非零金额、溢出检查 |
+| 防自我提权 | 仅 owner 可初始化/撤销/冻结/解冻/提取；agent 签名调用管理指令返回 `UnauthorizedOwner`；`owner_withdraw` 允许 owner 在任意状态回收资金 |
+| 验证边界 | 链上只验证 session agent 的 ed25519 交易签名，不做 ML-DSA 验签（与 EVM SmartAccount 一致）；根身份绑定仍为链下/独立注册表 |
+| 错误码 | `ProgramError::Custom(6000..6016)`：UnauthorizedOwner/UnauthorizedAgent/InvalidConfig/SessionRevoked/SessionFrozen/NotYetValid/SessionExpired/ZeroAmount/ExceedsPerTx/ExceedsDaily/NonceReplay/RecipientNotAllowed/InvalidPda/InvalidTokenAccount/InvalidTokenProgram/NotFrozen/Overflow |
+
+**测试与验证状态（诚实）**：
+- Rust 纯逻辑单元测试（`src/policy.rs` + `src/lib.rs`）：**23/23 pass**（`cargo test --target/x86_64-pc-windows-gnu`；策略规则、UTC 日桶、白名单 fail-closed、nonce 重放、权限、溢出、Borsh 编码、PDA 确定性）。
+- Program 本身已通过 Rust 编译器编译（`cargo test` 同时编译 `lib` 产物）；**未**构建 SBF `.so`（本机无 `cargo-build-sbf`/Solana CLI），**未**在 `solana-program-test`/validator 上执行端到端 CPI 测试，**未**部署。
+- Program ID 当前为占位值 `Fg6PaFpoGXkYsidMpWTK6W2BeZ7FEfcYkg476zPFsLnS`，部署前必须替换。
+
+> 因此在 Program 经 Solana runtime 集成测试、审计并部署并由 SDK 强制使用之前，**`aegis-chain-sol` 的 `CHAIN_SECURITY_MODEL` 仍保持 `off-chain-soft`**（`onChainHardLimits/onChainWhitelist/onChainReplayProtection: false`），现有 `security-model.test.js` 继续通过。Solana 路径当前仍必须按链下软约束对待；若链下服务被攻陷，未部署的 Program 不构成最后一道链上防线。
+
+## 4. 后续落地条件（未完成）
+
+- 用 Solana 工具链（`cargo-build-sbf` + `solana-program-test` 或本地 validator）构建并运行端到端测试（初始化 PDA、vault 入金、限额/白名单/nonce/过期/撤销/冻结/提取、CPI 失败回滚）；
+- 部署前替换占位 Program ID、固定依赖版本（`Cargo.lock` 已提交）与 CI 流程；
+- 独立安全评审与部署后把 `CHAIN_SECURITY_MODEL` 切换为 `on-chain-hard` 并同步 SDK/UI/测试；
+- 将 Solana 根身份声明接入注册表（当前 Program 不处理根身份绑定）。

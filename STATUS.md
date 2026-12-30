@@ -19,7 +19,7 @@
 | CLI / 本地 MCP | `packages/agent-keys-cli`、`agent-keys-mcp` | `src/*` | 无 `test` 脚本 | **IMPLEMENTED**（未测试） |
 | Agent SDK | `packages/agent-sdk` | `src/*` | `test/*.test.js`（108 / 108） | **TESTED** |
 | EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`src/root-identity.js`、`contracts/solidity/src/SmartAccount.sol`、`contracts/solidity/src/RootIdentityRegistry.sol` | `test/*.test.js`（108 / 108）；`forge test`（108 / 108） | JS + Solidity 均 **TESTED**（ChainConnection 特权操作先审计后广播；根身份方案 B 独立注册表 + 链下 PQC 记录，链上不验 ML-DSA、受信 `registryKey`） |
-| Solana / 多链适配 | `packages/chain-sol`、`chain-adapters` | `src/sol.js`、`src/*` | 7 / 7、17 / 17 | **TESTED**（Solana 仅链下软约束，`CHAIN_SECURITY_MODEL` 已声明） |
+| Solana / 多链适配 | `packages/chain-sol`、`chain-adapters`、`contracts/solana/aegis-guard` | `src/sol.js`、`src/*`、`Rust src/{state,policy,lib}.rs` | 7 / 7、17 / 17；Rust `cargo test` 23 / 23 | **TESTED**；Solana 仍为链下软约束，Program/PDA 源码 + Rust 单测已实现但未部署/未 runtime E2E，`CHAIN_SECURITY_MODEL` 仍 `off-chain-soft` |
 | x402 支付护栏（P0-2/P0-3/P1-3） | `packages/guardrail-x402` | `src/index.js` | `test/*.test.js`（65 / 65） | **TESTED**（同机多进程可用 SQLite 共享账本；跨主机需 Redis/DB 适配器） |
 | AP2 证据绑定（P0-1） | `packages/guardrail-ap2` | `src/index.js` | 23 / 23 | **TESTED** |
 | Spend Mandate | `packages/guardrail-mandate` | `src/index.js` | 28 / 28 | **TESTED** |
@@ -35,7 +35,7 @@
   - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
   - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
   - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
-- 全量回归：Node **835 / 835 pass**；Solidity **108 / 108 pass**；`test:guardrail-examples` 6/6 pass。
+- 全量回归：Node **835 / 835 pass**；Solidity **108 / 108 pass**；Rust Solana `aegis-guard` **23 / 23 pass**（仅纯逻辑，用临时 MSYS2 MinGW + Rust GNU 工具链；未 runtime E2E）；`test:guardrail-examples` 6/6 pass。
 
 ## Known open gaps
 
@@ -44,6 +44,6 @@
 - Signer 父进程完全失陷（无 KMS/HSM，`NOT ADDRESSED`）。
 - PQC 根身份方案 B（链下 ML-DSA 记录签名/验签 + 独立 `RootIdentityRegistry` 注册/轮换/撤销）已实现并测试；但链上不验证 ML-DSA（受信 `registryKey` 清单）、不证明 ETH 地址由公钥确定性派生、`SmartAccount` 未强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上 PQC 验签仍未实现（见 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` §5.3）。
 - ~~Solidity 白名单改动未编译验证；94 个合约测试未执行~~ → 已解决（108/108 pass，含 P1-3 专项 3 与根身份注册表 11）。
-- Solana 无链上 Program/PDA 强制约束。
+- Solana Program/PDA 源码与 Rust 单元测试已完成（任务 5），但未构建 SBF、未在 Solana runtime/validator 端到端验证、未部署（占位 Program ID）；`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`，Solana 当前仍按链下软约束对待。
 - 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；ChainConnection 链上特权操作审计与生产审计配置 preflight 已完成；跨主机共享预算存储（Redis/DB）、多实例审计集中存储、生产锚定部署/密钥托管与 `mcp-server` revoke/freeze MCP 工具入口未完成。
 - 外部独立安全评审（Phase 2 audit）尚未完成报告；不得将当前状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

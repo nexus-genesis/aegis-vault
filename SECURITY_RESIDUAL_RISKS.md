@@ -12,7 +12,7 @@
 | R-P1-1 | Signer Worker 无法抵御“父进程完全失陷” | 攻击者控制父进程时持有 envelope+password，可离线解密或驱动签名；KMS/HSM 未实现 | **NOT ADDRESSED**（已在代码/模型/报告如实标注） | 生产敏感密钥应托管于 KMS/HSM/独立硬件签名器；本轮仅做脱敏、错误回显修复、孤儿进程清理和诚实威胁模型 |
 | R-P1-2 | 方案 B 已实现独立 `RootIdentityRegistry`（注册/轮换/撤销）与链下 ML-DSA 记录签名/验签；但链上不验证 ML-DSA、写入依赖受信 `registryKey`、不证明 ETH 地址由 PQC 公钥确定性派生、`SmartAccount` 未强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上仍只认 secp256k1 `ecrecover` | 链上 registry 是受信管理员清单 + 链下签名声明，不是 trustless 链上 PQC 验签；仍无法在链上证明 PQC 派生 | **IMPLEMENTED + TESTED（方案 B，有限范围）**；链上 PQC 验签仍 **NOT IMPLEMENTED** | 链下服务注册 session 前调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress` 并拒绝无效记录；将 `recordHash` 锚定到 `AuditAnchor`；按需引入 registry 多签/治理；如需强制绑定或链上 ML-DSA 验签，需协议变更确认与独立评审；根撤销同时调用 `revokeSession` |
 | R-P1-3-SOL | ~~Solidity 白名单 fail-closed 改动未编译、未测试~~ → **已关闭** | 已用 pinned solc 0.8.24 编译 + Foundry v1.11.0 执行 97/97 合约测试（含 3 个 P1-3 专项：空数组拒绝、`"*"` 开放） | **IMPLEMENTED + TESTED** | CI 需固定 solc 0.8.24 / Foundry 版本并重跑；工具链二进制未提交仓库 |
-| R-P1-4-SOL | Solana 路径仍为链下软约束，无 Program/PDA 链上额度/白名单/replay 保护 | 链下服务失陷时 Solana 路径无最后一道链上防线 | **未解决**（已通过 `CHAIN_SECURITY_MODEL` 明示） | 仅将 Solana 用于低风险/限额场景；规划 Program/PDA 级硬约束；UI/SDK 必须读取模型标签，不得称其与 EVM 等价 |
+| R-P1-4-SOL | Solana 路径仍无**已部署/已 runtime 验证**的链上 Program/PDA 硬约束；任务 5 已实现 `contracts/solana/aegis-guard` 源码（session PDA + vault token PDA + 限额/日桶/白名单/过期/nonce/撤销冻结/owner 提取 + SPL CPI）并通过 23 个 Rust 纯逻辑单元测试 | 目前链下服务失陷时 Solana 路径仍无已生效的最后一道链上防线 | **未解决（部分缓解：源码 + 单元测试，未部署）**；`CHAIN_SECURITY_MODEL` 保持 `off-chain-soft`、`programDeployed:false` | 用 Solana 工具链构建 SBF 并运行 `solana-program-test`/validator 端到端测试（初始化/入金/限额/白名单/nonce/过期/撤销冻结/提取/CPI 回滚）；替换占位 Program ID；独立评审与部署后同步 SDK 并切换模型标签 |
 
 ## 2. 中风险 / 条件性风险
 
@@ -45,11 +45,12 @@
 - 未执行真实链上支付、资金转移、合约部署。
 - 未推送 `main`、未合并；任务 3 及之前按用户明确要求推送至 `origin/security/p0-remediation`，任务 4 未推送。
 - 未全局安装 Foundry/solc；本轮使用临时下载的 Foundry v1.11.0 与 gitignored `contracts/solidity/bin/solc-0.8.24.exe` 执行 108/108 合约测试；CI 需固定版本并重建 artifact。
+- 未全局安装 Solana/Anchor CLI；任务 5 的 Rust 测试使用临时目录 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行（23/23），`target/` 不提交、`Cargo.lock` 已提交；未构建 SBF `.so`、未部署。
 - 未修改 `NexusGenesis`（其工作区原有未提交文件/敏感文件未被触碰或 `git add`）。
 - P2 文档治理已完成主体（五级口径映射、旧承诺归档/清理、模块-源码-测试映射、未闭环差距记录）；`SECURITY_INVARIANTS.md` 正文旧三级标签的逐条替换为可选后续事项。
 
 ## 5. 风险等级汇总
 
-- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana 无链上强制）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的跨主机共享存储适配、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight 与方案 B 根身份记录/独立注册表（有限范围）已关闭/缓解。
+- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana Program 仅有源码/单元测试，未 runtime 验证与部署）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的跨主机共享存储适配、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight、方案 B 根身份记录/独立注册表（有限范围）与 Solana Program/PDA 源码均已关闭/缓解；Solana 链上防线需部署后才生效。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

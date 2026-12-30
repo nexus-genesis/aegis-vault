@@ -297,18 +297,26 @@
   - `packages/chain-sol/src/sol.js` / `packages/chain-sol/src/index.js`
   - `packages/chain-eth/src/smart-account.js` / `packages/chain-eth/src/index.js`
   - `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`
+  - 任务 5 新增：`contracts/solana/aegis-guard/{Cargo.toml,Cargo.lock,src/state.rs,src/policy.rs,src/lib.rs}`、`contracts/solana/.gitignore`
+
+- **任务 5 补充（Solana Program/PDA 源码 + Rust 单元测试，未部署）**
+  - 新增 `aegis-guard` Solana Program：session PDA `["session", session_id]` + vault token PDA `["vault", session_id]`；指令 `InitializeSession` / `ExecuteTransfer` / `RevokeSession` / `FreezeSession` / `ResumeSession` / `OwnerWithdraw`；链上强制 per-tx/daily（UTC 日桶）/过期/撤销/冻结/nonce/白名单 fail-closed（`allow_any_recipient=true` 显式开放）与 SPL Token 转账 CPI；仅 owner 可管理，agent 调管理指令拒绝；仅验证 ed25519 交易签名，不做 ML-DSA。
+  - **未完成/诚实边界**：未用 `cargo-build-sbf` 构建 SBF `.so`，未运行 `solana-program-test`/validator 端到端 CPI 测试，未部署；Program ID 为占位值；`CHAIN_SECURITY_MODEL` 保持 `off-chain-soft`，新增 `programSource`/`programDeployed:false` 字段，P1-4 仍打开。
 
 - **对应测试**
   - `packages/chain-sol/test/security-model.test.js`（1 个用例）
   - `packages/chain-eth/test/security-whitelist.test.js` 中的 P1-4 断言
+  - `contracts/solana/aegis-guard`（Rust `cargo test`：23 个用例，19 policy + 3 instruction + `test_id`）
 
 - **测试结果**
-  - `chain-sol`：**7 tests，7 pass，0 fail**。
+  - `chain-sol`：**7 tests，7 pass，0 fail**（模型断言仍为 `off-chain-soft`）。
   - `chain-eth` 新用例通过（见上）。
+  - Rust `aegis-guard-solana`：**23 tests，23 pass，0 fail**（纯逻辑/指令编码/PDA 确定性；未做 runtime E2E）。
 
 - **残余风险**
-  - Solana 仍无链上强制；若链下服务失陷，Solana 路径没有最后一道链上防线。Program/PDA 仅列入评估，未实现。
+  - Solana Program 尚未 runtime 端到端验证、未部署，`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`；若链下服务失陷，当前 Solana 路径仍没有已生效的最后一道链上防线。
   - 调用方/UI 必须实际读取 `CHAIN_SECURITY_MODEL` 展示保护等级，否则仍可能误述。
+  - 部署前需替换占位 Program ID、构建 SBF、跑 validator/program-test 集成测试与独立安全评审；Program 不处理根身份绑定。
 
 ---
 

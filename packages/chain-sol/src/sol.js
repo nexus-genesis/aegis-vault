@@ -27,7 +27,9 @@ export const CHAIN_SECURITY_MODEL = Object.freeze({
   onChainHardLimits: false,
   onChainWhitelist: false,
   onChainReplayProtection: false,
-  notes: 'Key derivation + ed25519 signing only. Per-tx/daily limits, whitelists and replay policy must be enforced off-chain (or by a future Solana program/PDA); do not describe them as on-chain enforced.'
+  programSource: 'contracts/solana/aegis-guard',
+  programDeployed: false,
+  notes: 'Key derivation + ed25519 signing only. A Solana program/PDA source exists (contracts/solana/aegis-guard, unit-tested) but is not runtime-verified or deployed; per-tx/daily limits, whitelists and replay policy must still be enforced off-chain. Do not describe them as on-chain enforced until deployment and runtime verification.'
 });
 export const SOL_CHAIN_INFO = 'nexus/chain/sol/v1';
 const SOL_SALT = 'nexus-chain-sol';

@@ -22,8 +22,8 @@
 
 ## 当前状态摘要
 
-- 本轮为内部安全整改：Node（835/835）与 Solidity（108/108）修复均达到 **IMPLEMENTED + TESTED（本地）**；
-  工具链为 pinned solc 0.8.24 + 临时 Foundry v1.11.0（CI 需固定）；外部独立评审未完成。
+- 本轮为内部安全整改：Node（835/835）与 Solidity（108/108）修复均达到 **IMPLEMENTED + TESTED（本地）**；Solana Program/PDA 源码通过 23/23 Rust 单元测试但未 runtime E2E/未部署（仍 `off-chain-soft`）；
+  工具链为 pinned solc 0.8.24 + 临时 Foundry v1.11.0、临时 MSYS2 MinGW + Rust GNU 工具链（CI 需固定）；外部独立评审未完成。
 - **不得**将当前 aegis-vault 状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
 - 历史问题编号 SEC-001 ~ SEC-011 及其“已修复/进行中”标记仅用于旧 L1 代码历史追溯；
   如需保留原文，请查阅 git 历史提交（`git log -- SECURITY_AUDIT.md`）。

@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 282/282 pass（审计/轮转子集 78/78）、root 835/835、Solidity 108/108，详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 282/282 pass（审计/轮转子集 78/78）、root 835/835、Solidity 108/108、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署
@@ -98,11 +98,12 @@
 - 仍 Open：链上不验证 ML-DSA（受信 `registryKey` 单点）；不证明 ETH 地址由 PQC 公钥确定性派生（派生依赖 PQC 私钥哈希）；`SmartAccount` 不强制 session 地址等于 `record.ethAddress`；根撤销不自动撤销已注册会话；链上 PQC 验签未实现。
 - 承接：链下服务注册 session 前强制调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress`；将 `recordHash` 锚定到 `AuditAnchor`；评估 registry 多签/治理；如需强制绑定或链上 ML-DSA 验签需协议变更确认与独立评审；对外表述必须保留“链上只认 EVM 地址、PQC 为链下根身份”的限制（INV-001/README/评估文档 §5.3 已注明）。
 
-### GAP-004 — Solana 无链上硬约束 Program/PDA（Open，P1-4 已显式声明）
+### GAP-004 — Solana 无链上硬约束 Program/PDA（部分闭环：任务 5 源码 + 23 Rust 单测；未 runtime E2E/未部署）
 
 - 声明：Solana 路径仅有 ed25519 签名/派生与链下 guardrail，无 Program/PDA 级额度、白名单、防重放；链下服务失陷时无最后一道链上防线。
-- 现状：`CHAIN_SECURITY_MODEL` 导出 `off-chain-soft`（`onChainHardLimits/onChainWhitelist/onChainReplayProtection: false`）+ `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`；模型标签已有测试。
-- 承接：规划最小链上限额 Program/PDA；在实现前将 Solana 限定于低风险/小额场景，UI/SDK 不得展示为与 EVM 等价保护。
+- 现状：`CHAIN_SECURITY_MODEL` 导出 `off-chain-soft`（`onChainHardLimits/onChainWhitelist/onChainReplayProtection: false`，新增 `programSource`/`programDeployed:false`）+ `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`；模型标签已有测试。任务 5 新增 `contracts/solana/aegis-guard`（Rust）：session PDA `["session", session_id]` + vault token PDA `["vault", session_id]`；`InitializeSession`/`ExecuteTransfer`/`RevokeSession`/`FreezeSession`/`ResumeSession`/`OwnerWithdraw`；链上检查 per-tx/UTC 日桶/白名单 fail-closed/时间窗/撤销冻结/`nonce > last_nonce`/溢出，owner 独占管理，SPL Token CPI 由 session PDA 签名；Rust 纯逻辑/编码/PDA 单测 **23/23**。
+- 仍 Open：未构建 SBF `.so`，未运行 `solana-program-test`/validator 端到端 CPI 测试，未部署；占位 Program ID 未替换。
+- 承接：在 Solana 工具链环境完成 SBF 构建 + runtime 集成测试 + 独立评审 + 部署，再切换模型标签并把 SDK 指向 Program；在此之前将 Solana 限定于低风险/小额场景，UI/SDK 不得展示为与 EVM 等价保护。
 
 ---
 
