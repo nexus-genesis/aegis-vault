@@ -74,7 +74,7 @@ const savedEnv = {};
 const BRAKE_ENV_KEYS = [
   'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_CALLER_ID',
   'MCP_BRAKE_APPROVAL_TTL_MS', 'MCP_BRAKE_REQUIRE_APPROVAL', 'MCP_BRAKE_NONCE_STORE_FILE',
-  'MCP_BRAKE_NONCE_STORE_REDIS_URL',
+  'MCP_BRAKE_NONCE_STORE_REDIS_URL', 'MCP_BRAKE_ALLOW_LEGACY_LOCAL',
 ];
 const NONCE_TMP_DIR = mkdtempSync(join(tmpdir(), 'brake-nonce-'));
 const NONCE_DB_FILE = join(NONCE_TMP_DIR, 'nonces.sqlite');
@@ -104,6 +104,7 @@ beforeEach(() => {
   process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
   delete process.env.MCP_BRAKE_APPROVAL_TTL_MS;
   delete process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL;
+  delete process.env.MCP_BRAKE_ALLOW_LEGACY_LOCAL;
 });
 
 after(async () => {
@@ -166,10 +167,51 @@ async function signApproval({
 
 // ─── 纯函数/协议测试 ─────────────────────────────────────────────────────
 
-test('[任务9] 生产 preflight 配置枚举与强制策略边界', () => {
-  assert.equal(isBrakeProtectionRequired({}, 'local'), false);
+test('[任务9/14] 生产 preflight 配置枚举与强制策略边界（默认强制，legacy 需显式 opt-in）', () => {
+  // 任务 14：local 默认也必须认证+审批；仅显式 opt-in 且无任何保护 env 时允许 legacy
+  assert.equal(isBrakeProtectionRequired({}, 'local'), true);
   assert.equal(isBrakeProtectionRequired({}, 'testnet'), true);
   assert.equal(isBrakeProtectionRequired({}, 'production'), true);
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1' }, 'local'),
+    false,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1' }, 'testnet'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', NODE_ENV: 'production' }, 'local'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', AUDIT_PRODUCTION_STRICT: '1' }, 'local'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', MCP_BRAKE_REQUIRE_APPROVAL: '1' }, 'local'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', MCP_BRAKE_APPROVER_ADDRESS: approver.address }, 'local'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({ MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN }, 'local'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({
+      MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', MCP_BRAKE_NONCE_STORE_FILE: NONCE_DB_FILE,
+    }, 'local'),
+    true,
+  );
+  assert.equal(
+    isBrakeProtectionRequired({
+      MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', MCP_BRAKE_NONCE_STORE_REDIS_URL: 'redis://127.0.0.1:6379',
+    }, 'local'),
+    true,
+  );
   assert.equal(isBrakeProtectionRequired({ MCP_BRAKE_REQUIRE_APPROVAL: '1' }, 'local'), true);
   assert.equal(isBrakeProtectionRequired({ NODE_ENV: 'production' }, 'local'), true);
   assert.equal(isBrakeProtectionRequired({ AUDIT_PRODUCTION_STRICT: '1' }, 'local'), true);
@@ -813,5 +855,43 @@ test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配
       else process.env[k] = v;
     }
     try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+  }
+});
+
+test('[任务14] 默认 local 无保护配置仍须认证审批（fail-closed）；仅显式 opt-in 才回退 legacy 单控', async () => {
+  const keys = [
+    'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_NONCE_STORE_FILE',
+    'MCP_BRAKE_NONCE_STORE_REDIS_URL', 'MCP_BRAKE_REQUIRE_APPROVAL', 'MCP_BRAKE_ALLOW_LEGACY_LOCAL',
+    'NODE_ENV', 'AUDIT_PRODUCTION_STRICT',
+  ];
+  const saved = {};
+  for (const k of keys) saved[k] = process.env[k];
+  try {
+    for (const k of keys) delete process.env[k];
+    const setup = await setupAccount();
+    // 默认（未设置任何刹车保护 env、未显式 opt-in）：必须认证审批，直接调用被拒绝
+    const denied = await callTool('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK,
+    });
+    assert.equal(denied.isError, true, JSON.stringify(denied));
+    assert.equal(denied.code, 'CALLER_AUTH_NOT_CONFIGURED');
+    assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+
+    // 显式 opt-in 后 local legacy 单控路径才可用（仅限本地开发降级）
+    process.env.MCP_BRAKE_ALLOW_LEGACY_LOCAL = '1';
+    const legacy = await callTool('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK,
+    });
+    assert.equal(legacy.success, true, JSON.stringify(legacy));
+    assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), true);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    delete process.env.MCP_BRAKE_ALLOW_LEGACY_LOCAL;
+    process.env.MCP_BRAKE_APPROVER_ADDRESS = approver.address;
+    process.env.MCP_BRAKE_CALLER_TOKEN = CALLER_TOKEN;
+    process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
   }
 });

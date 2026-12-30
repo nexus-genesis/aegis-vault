@@ -17,15 +17,18 @@
  *        accountId / contractAddress / actor / sessionId / nonce / expiresAt
  *      审批一次性使用（nonce 防重放）、短期有效（默认 5 分钟、上限 1 小时）。
  *
- * 强制策略：
- *   - `isBrakeProtectionRequired(env, profile)`：
- *       profile !== 'local'（testnet/mainnet/production 等）恒为 true；
- *       任一刹车保护 env 被配置、或 MCP_BRAKE_REQUIRE_APPROVAL=1、或
- *       NODE_ENV=production / AUDIT_PRODUCTION_STRICT=1 时为 true；
- *       仅本地开发 profile（CHAIN_PROFILE=local 且未配置任何保护 env 且非生产）
- *       保留 legacy 单控路径，避免破坏开发/既有本地测试。
+ * 强制策略（任务 14 起默认强制，legacy 单控必须显式 opt-in）：
+ *   - `isBrakeProtectionRequired(env, profile)` 默认恒为 true（含 local）；
+ *     只有同时满足以下全部条件才允许回退 legacy 单控开发路径：
+ *       profile === 'local'
+ *       MCP_BRAKE_ALLOW_LEGACY_LOCAL === '1'（显式降级开关）
+ *       NODE_ENV !== 'production' 且 AUDIT_PRODUCTION_STRICT !== '1'
+ *       MCP_BRAKE_REQUIRE_APPROVAL !== '1'
+ *       未配置任何刹车保护 env（approver / callerToken / nonce store）
+ *     任一不满足即要求 callerToken 认证 + 独立审批人二次签名，缺配置 fail-closed。
  *   - 生产/严格模式启动 preflight：`assertBrakeProtectionReady()` 要求
  *     MCP_BRAKE_APPROVER_ADDRESS 与 MCP_BRAKE_CALLER_TOKEN 同时配置合法，
+ *     且共享 nonce 存储（file 或 redis URL）恰好配置一个，
  *     缺项拒绝启动（BRAKE_PROTECTION_CONFIG_INVALID）。
  *
  * 任务 12/13 补充（防重放存储）：
@@ -93,19 +96,32 @@ export function resolveBrakeApprovalTtlMs(env = process.env) {
 }
 
 /**
- * 是否需要启用调用方认证 + 二次审批。
+ * 是否显式选择 local legacy 单控降级（仅本地开发；任务 14）。
+ * 需 profile=local、MCP_BRAKE_ALLOW_LEGACY_LOCAL=1、非 production/strict、
+ * 未强制 REQUIRE_APPROVAL，且未配置任何刹车保护 env。
+ */
+export function isLegacyBrakeLocalOptIn(env = process.env, profile = 'local') {
+  const e = env || {};
+  if (profile !== 'local') return false;
+  if (String(e.MCP_BRAKE_ALLOW_LEGACY_LOCAL ?? '') !== '1') return false;
+  if (String(e.MCP_BRAKE_REQUIRE_APPROVAL ?? '') === '1') return false;
+  if (String(e.NODE_ENV ?? '') === 'production') return false;
+  if (String(e.AUDIT_PRODUCTION_STRICT ?? '') === '1') return false;
+  if (typeof e.MCP_BRAKE_APPROVER_ADDRESS === 'string' && e.MCP_BRAKE_APPROVER_ADDRESS.trim() !== '') return false;
+  if (typeof e.MCP_BRAKE_CALLER_TOKEN === 'string' && e.MCP_BRAKE_CALLER_TOKEN !== '') return false;
+  if (typeof e.MCP_BRAKE_NONCE_STORE_FILE === 'string' && e.MCP_BRAKE_NONCE_STORE_FILE.trim() !== '') return false;
+  if (typeof e.MCP_BRAKE_NONCE_STORE_REDIS_URL === 'string' && e.MCP_BRAKE_NONCE_STORE_REDIS_URL.trim() !== '') return false;
+  return true;
+}
+
+/**
+ * 是否需要启用调用方认证 + 二次审批（默认 true，fail-closed）。
+ * 仅当显式满足 legacy local opt-in 条件时返回 false。
  * @param {Record<string, string|undefined>} [env]
  * @param {string} [profile]
  */
 export function isBrakeProtectionRequired(env = process.env, profile = 'local') {
-  const e = env || {};
-  if (profile !== 'local') return true;
-  if (String(e.MCP_BRAKE_REQUIRE_APPROVAL ?? '') === '1') return true;
-  if (String(e.NODE_ENV ?? '') === 'production') return true;
-  if (String(e.AUDIT_PRODUCTION_STRICT ?? '') === '1') return true;
-  if (typeof e.MCP_BRAKE_APPROVER_ADDRESS === 'string' && e.MCP_BRAKE_APPROVER_ADDRESS.trim() !== '') return true;
-  if (typeof e.MCP_BRAKE_CALLER_TOKEN === 'string' && e.MCP_BRAKE_CALLER_TOKEN !== '') return true;
-  return false;
+  return !isLegacyBrakeLocalOptIn(env, profile);
 }
 
 /**
@@ -446,6 +462,7 @@ export default {
   BRAKE_ACTIONS,
   normalizeApprovalSessionId,
   resolveBrakeApprovalTtlMs,
+  isLegacyBrakeLocalOptIn,
   isBrakeProtectionRequired,
   brakeProtectionConfigErrors,
   isValidBrakeNonceRedisUrl,

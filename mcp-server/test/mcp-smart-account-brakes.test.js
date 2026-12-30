@@ -19,6 +19,9 @@ import { listAudit } from '../src/audit-log.js';
 import { serializeEntry } from '../src/chain-state-store.js';
 
 process.env.CHAIN_ALLOW_LOCAL = '1';
+// 任务 14：这三类刹车工具入口/角色签名/审计测试聚焦工具本体，显式选择 local legacy
+// 单控模式（默认已强制 callerToken + 二次审批，认证/审批测试见 mcp-brake-approval.test.js）。
+process.env.MCP_BRAKE_ALLOW_LEGACY_LOCAL = '1';
 
 const OWNER_PK = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'; // anvil #0
 const EMERGENCY_PK = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d'; // anvil #1

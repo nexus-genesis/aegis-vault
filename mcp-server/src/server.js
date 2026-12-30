@@ -620,11 +620,12 @@ async function resolvePrivilegedSigner(env, entry, role, keyParam) {
 }
 
 /**
- * 任务 9/13：特权刹车调用方认证 + 二次审批。
- * - 非 local / 配置保护 env / 生产严格模式：必须同时验证 callerToken 与独立审批人签名；
+ * 任务 9/13/14：特权刹车调用方认证 + 二次审批。
+ * - 默认所有 profile（含 local）都必须同时验证 callerToken 与独立审批人签名，缺配置 fail-closed；
  * - 审批 nonce 验证后先消费（SQLite 同机 / Redis Lua 跨主机 / 本地内存），消费成功
  *   后才进入后续签名/广播，防止并发重放；存储不可用 fail-closed；
- * - 本地开发（CHAIN_PROFILE=local 且未配置任何保护 env 且非生产）保留 legacy 单控路径。
+ * - 仅显式设置 MCP_BRAKE_ALLOW_LEGACY_LOCAL=1 且满足全部本地开发条件时，
+ *   才允许回退 legacy 单控路径（任务 14；默认关闭）。
  */
 async function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params }) {
   if (!isBrakeProtectionRequired(process.env, env.profile)) {
