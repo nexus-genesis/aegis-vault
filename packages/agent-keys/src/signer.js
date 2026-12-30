@@ -8,14 +8,26 @@
  * over stdio. The parent process can only request signatures, never access
  * the key material.
  *
- * THREAT MODEL
- * ────────────
- *   Addressed:  Parent process fully compromised (prompt injection, supply
- *               chain attack, memory dump). Attacker can only request
- *               signatures, subject to spend policy. Maximum loss bounded.
- *   Not addressed: Physical attacks (DMA, cold boot) — requires TEE.
- *   Not addressed: Worker process itself compromised (requires seccomp /
- *               AppArmor / SELinux profile — see deploy docs).
+ * TRUST BOUNDARY / THREAT MODEL
+ * ──────────────────────────────
+ *   Trusted:   Worker process after successful init (holds ShardedSecret and
+ *              enforces the spend policy on signature requests).
+ *   Trusted:   The parent-supplied envelope + password are sent to the worker
+ *              in the init IPC message.
+ *   NOT ADDRESSED — parent process fully compromised: a compromised parent
+ *              has the encrypted envelope AND the decryption password in its
+ *              own address space at spawn time. It can decrypt the key
+ *              offline or capture the init IPC message. Process isolation is
+ *              NOT a confidentiality boundary against a compromised parent;
+ *              it only limits post-init misuse (a parent that never sees the
+ *              key can only request signatures, subject to worker policy).
+ *   NOT ADDRESSED — physical attacks (DMA, cold boot) — requires TEE.
+ *   NOT ADDRESSED — worker process itself compromised (requires seccomp /
+ *              AppArmor / SELinux profile — see deploy docs).
+ *   KMS/HSM:   NOT implemented. Guaranteeing key confidentiality against a
+ *              compromised parent requires an independently authenticated
+ *              KMS/HSM; this design relies solely on local process isolation
+ *              for post-init signature mediation.
  *
  * IPC PROTOCOL (stdio, JSON-line, LF-terminated)
  * ───────────────────────────────────────────────
@@ -81,14 +93,17 @@
  *
  * SECURITY NOTES
  * ──────────────
- *   1. Password sent once via IPC (Unix domain socket / named pipe, not
- *      network stack). Not visible in /proc/.../environ or /proc/.../cmdline.
+ *   1. Password is sent once via stdio (pipe, not network stack) and is not
+ *      passed via argv/environ. It still leaves the parent and is visible to
+ *      a compromised parent at spawn time (see TRUST BOUNDARY above).
  *   2. After init, the worker enters a strict read loop: only stdin
  *      (JSON-line), no file system, no network, no module loading.
  *      Seccomp hardening is deploy-time, not baked in.
  *   3. Worker exits after configurable idle timeout (default 5 min).
- *   4. Private key held as ShardedSecret — never contiguous plaintext in
- *      either the parent or worker process memory.
+ *   4. Private key held as ShardedSecret — never contiguous plaintext in the
+ *      worker between requests. Error/stderr output is redacted defensively.
+ *   5. No secrets are logged by this module; redaction is best-effort defense
+ *      in depth, not a replacement for the trust-boundary statement above.
  */
 
 import { spawn } from 'node:child_process';
@@ -105,6 +120,34 @@ const SIGNER_GRACEFUL_SHUTDOWN_MS = 2000;
 export const SIGN_MESSAGE_MAX_BYTES = 64 * 1024;
 
 /**
+ * Machine-readable trust boundary for callers/docs. Do not present local
+ * process isolation as key confidentiality against a compromised parent.
+ */
+export const SIGNER_SECURITY_MODEL = Object.freeze({
+  isolation: 'local-child-process',
+  postInitSignatureMediation: true,
+  parentCompromiseConfidentiality: 'not-addressed',
+  kmsBacked: false,
+  knownRisk: 'A fully compromised parent can capture envelope + password during init and decrypt the key offline.'
+});
+
+/**
+ * Defensive redaction for worker stderr / error strings. Best-effort only.
+ * @param {string} text
+ * @param {string[]} [secrets]
+ * @returns {string}
+ */
+export function redactSignerSecrets(text, secrets = []) {
+  let out = String(text ?? '');
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 4) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  return out.replace(/0x[0-9a-fA-F]{64,}/g, '[REDACTED_HEX]');
+}
+
+/**
  * A bare or 0x-prefixed 64-char hex string — the exact shape of a
  * sha256-sized transaction/intent hash (e.g. hashAssetIntent() output).
  * Refused on the policy-less signMessage channel (see SignerHandle.signMessage).
@@ -119,11 +162,12 @@ const HASH_SHAPED_RE = /^(?:0x)?[0-9a-fA-F]{64}$/;
  * Never has access to the private key material.
  */
 export class SignerHandle {
-  constructor(child) {
+  constructor(child, secrets = []) {
     this._child = child;
     this._pending = new Map();
     this._requestId = 0;
     this._closed = false;
+    this._redactSecrets = secrets;
 
     let buffer = '';
     this._child.stdout.on('data', (chunk) => {
@@ -139,7 +183,7 @@ export class SignerHandle {
     });
 
     this._child.stderr.on('data', (chunk) => {
-      console.error(`[signer:${this._child.pid}] ${chunk.toString().trim()}`);
+      console.error(`[signer:${this._child.pid}] ${redactSignerSecrets(chunk.toString().trim(), this._redactSecrets)}`);
     });
 
     this._child.on('exit', (code, signal) => {
@@ -391,27 +435,43 @@ export async function spawnSigner({
     execArgv: ['--no-deprecation']
   });
 
-  const handle = new SignerHandle(child);
+  const handle = new SignerHandle(child, [password]);
 
-  // Wait for init_ok / init_fail.
+  // Wait for init_ok / init_fail. On failure/timeout kill the worker so a
+  // rejected spawn cannot leave an orphan process holding the key shards.
   await new Promise((resolve, reject) => {
+    let settled = false;
+    let onData;
+    const killWorker = () => {
+      try { child.kill('SIGKILL'); } catch {}
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (onData) child.stdout.removeListener('data', onData);
+    };
     const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      killWorker();
       reject(new Error('Signer init timeout'));
     }, SIGNER_INIT_TIMEOUT_MS);
 
-    const onData = (chunk) => {
+    onData = (chunk) => {
+      if (settled) return;
       const lines = chunk.toString().split('\n');
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
           const msg = JSON.parse(line);
           if (msg.type === 'init_ok') {
-            clearTimeout(timer);
-            child.stdout.removeListener('data', onData);
+            settled = true;
+            cleanup();
             resolve(msg);
           } else if (msg.type === 'init_fail') {
-            clearTimeout(timer);
-            child.stdout.removeListener('data', onData);
+            settled = true;
+            cleanup();
+            killWorker();
             reject(new Error(msg.error || 'Signer init failed'));
           }
         } catch {}
@@ -426,6 +486,10 @@ export async function spawnSigner({
       policy,
       idleTimeoutMs
     });
+    // Best-effort: drop the local reference once the init frame is queued.
+    // JS strings cannot be zeroed in place; a compromised parent could still
+    // have captured the value before this point (see TRUST BOUNDARY).
+    password = '';
   });
 
   return handle;

@@ -3,6 +3,7 @@
  */
 import {
   CHAIN,
+  CHAIN_SECURITY_MODEL,
   SOL_CHAIN_INFO,
   deriveSolPrivateKey,
   deriveSolWallet,
@@ -15,6 +16,7 @@ import {
 
 export {
   CHAIN,
+  CHAIN_SECURITY_MODEL,
   SOL_CHAIN_INFO,
   deriveSolPrivateKey,
   deriveSolWallet,
@@ -27,6 +29,7 @@ export {
 
 export default {
   CHAIN,
+  CHAIN_SECURITY_MODEL,
   deriveSolWallet,
   deriveSolWalletFromPQC,
   signMessage,

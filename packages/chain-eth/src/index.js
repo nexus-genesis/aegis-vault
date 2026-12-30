@@ -21,6 +21,7 @@ import {
 import {
   createSmartAccount,
   SmartAccount,
+  CHAIN_SECURITY_MODEL,
   SELF_ESCALATION_ACTIONS,
   ALLOWANCE_SURFACE_ACTIONS,
   DEFAULT_DAY_WINDOW_MS,
@@ -66,6 +67,7 @@ export {
   mapSpendToGuardianPolicy,
   createSmartAccount,
   SmartAccount,
+  CHAIN_SECURITY_MODEL,
   SELF_ESCALATION_ACTIONS,
   ALLOWANCE_SURFACE_ACTIONS,
   DEFAULT_DAY_WINDOW_MS,
@@ -111,6 +113,7 @@ export default {
   mapSpendToGuardianPolicy,
   createSmartAccount,
   SmartAccount,
+  CHAIN_SECURITY_MODEL,
   ChainConnection,
   createChainConnection,
   createChainProvider,

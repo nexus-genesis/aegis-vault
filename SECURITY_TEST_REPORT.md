@@ -1,4 +1,4 @@
-# SECURITY_TEST_REPORT — 第一轮（P0-1 / P0-2）与第二轮（P0-3）
+# SECURITY_TEST_REPORT — 第一轮（P0-1 / P0-2）、第二轮（P0-3）与第三轮（P1-1 ~ P1-4）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`
@@ -6,15 +6,19 @@
 
 ## 1. 执行摘要
 
-| 包 | 原有回归测试 | 新增攻击测试 | 合计 | 通过 | 失败 |
+| 包 | 原有回归测试 | 新增攻击/验收测试 | 合计 | 通过 | 失败 |
 |---|---:|---:|---:|---:|---:|
-| `aegis-guardrail-ap2` | 13 | 10 | 23 | 23 | 0 |
-| `aegis-guardrail-x402` | 30 | 26（P0-2 15 + P0-3 11） | 56 | 56 | 0 |
+| `aegis-guardrail-ap2` | 13 | 10（P0-1） | 23 | 23 | 0 |
+| `aegis-guardrail-x402` | 30 | 30（P0-2 15 + P0-3 11 + P1-3 4） | 60 | 60 | 0 |
+| `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
+| `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
+| `aegis-chain-eth` | 92（84 通过 / 8 基线失败） | 5（P1-3/P1-4） | 97 | 89 | 8（基线 artifact） |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
-- 基线中已知的 29 个失败（`aegis-chain-eth` 8 个、`aegis-agent-mcp` 21 个）来自陈旧 `SmartAccount.json` artifact 与缺少 `forge`，与本轮改动无关，见 `SECURITY_BASELINE.md` §3.1。
+- 基线中已知的失败来自陈旧 `SmartAccount.json` artifact 与缺少 `forge`，见 `SECURITY_BASELINE.md` §3.1；本轮新增用例没有增加失败。
+- Solidity 合约改动（P1-3）本机无 `forge`，**未编译未执行**，需 CI 验证。
 
 ## 2. 执行命令
 
@@ -28,11 +32,11 @@ node --test test/security-attack.test.js
 node --test test/security-budget.test.js
 
 # 修改后（绿）
-cd packages/guardrail-ap2
-node --test
-
-cd packages/guardrail-x402
-node --test
+cd packages/guardrail-ap2 && npm test
+cd packages/guardrail-x402 && npm test
+cd packages/agent-keys && npm test
+cd packages/chain-sol && npm test
+cd packages/chain-eth && npm test   # 仍有 8 个基线 artifact 失败，无新增
 
 cd ../..
 node scripts/check-guardrail-examples.mjs
@@ -98,17 +102,31 @@ node scripts/check-guardrail-examples.mjs
 | 跨日规则：UTC 00:00 重置，非本地午夜 | PASS |
 | `withGuardrail` 成功后 PENDING→SETTLED，失败后 FAILED 且不计 spent | PASS |
 
+### 第三轮（P1-1 ~ P1-4）
+
+| 项 | 测试/证据 | 结果 |
+|---|---|---|
+| P1-1 威胁模型 | `SIGNER_SECURITY_MODEL` 标记父进程失陷为 `not-addressed`、`kmsBacked:false`；源码不再出现 "Addressed: Parent process fully compromised" | PASS（4/4） |
+| P1-1 防泄漏 | 密码/长 hex 脱敏；错误 init 不回显密码；失败时杀死 worker 不留孤儿 | PASS |
+| P1-2 PQC 身份 | 仅评估文档（未改协议）；`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
+| P1-3 空白白名单 | guardrail-x402：未配置(requireScoping)拒绝、`[]`拒绝、`['*']`开放、显式白名单；chain-eth：缺失/空数组拒绝、`['*']`开放、显式白名单 | PASS（guardrail 4 + chain-eth 4） |
+| P1-3 Solidity | `_inList/_inAddressList` 空数组改拒绝、`*` 显式开放 | 代码已改，**待 CI forge 验证** |
+| P1-4 EVM/Solana | `CHAIN_SECURITY_MODEL` 导出（eth hard / sol soft）+ 矩阵文档 | PASS（chain-sol 1 + chain-eth 1） |
+
 ### 尚未覆盖的攻击项（后续轮次）
 
-- 空白白名单绕过（P1-3）。
-- 已撤销密钥使用、父进程失陷密钥暴露（P1-1/P1-2，第三轮）。
 - 审计日志篡改（P1-5，第四轮）。
+- P1-2 根身份注册/轮换/撤销的实现与测试（本轮仅评估）。
+- P2 文档治理、五级状态体系统一。
 
 ## 5. 回归结果
 
 ```
 packages/guardrail-ap2: tests 23, pass 23, fail 0
-packages/guardrail-x402: tests 56, pass 56, fail 0
+packages/guardrail-x402: tests 60, pass 60, fail 0
+packages/agent-keys: tests 176, pass 176, fail 0
+packages/chain-sol: tests 7, pass 7, fail 0
+packages/chain-eth: tests 97, pass 89, fail 8（基线 artifact 失败，无新增）
 check-guardrail-examples.mjs: all 6 guardrail examples passed
 ```
 

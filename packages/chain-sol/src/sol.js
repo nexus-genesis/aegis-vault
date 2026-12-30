@@ -14,6 +14,21 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { base58Encode, base58Decode } from 'aegis-vault';
 
 export const CHAIN = 'sol';
+
+/**
+ * P1-4: Solana adapter only derives keys and signs/verifies ed25519 payloads.
+ * Spend limits, whitelists and replay policy are NOT enforced by an on-chain
+ * program/PDA here — they are off-chain soft constraints. Keep this honest
+ * wherever SDK/UI surfaces describe protection levels.
+ */
+export const CHAIN_SECURITY_MODEL = Object.freeze({
+  chain: 'sol',
+  enforcementLevel: 'off-chain-soft',
+  onChainHardLimits: false,
+  onChainWhitelist: false,
+  onChainReplayProtection: false,
+  notes: 'Key derivation + ed25519 signing only. Per-tx/daily limits, whitelists and replay policy must be enforced off-chain (or by a future Solana program/PDA); do not describe them as on-chain enforced.'
+});
 export const SOL_CHAIN_INFO = 'nexus/chain/sol/v1';
 const SOL_SALT = 'nexus-chain-sol';
 const PRIVATE_KEY_LENGTH = 32;

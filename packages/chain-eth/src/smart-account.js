@@ -84,6 +84,21 @@ export const DEFAULT_DAY_WINDOW_MS = 24 * 60 * 60 * 1000;
 // A session records WHICH scheme its agent credential is expected to use, so
 // downstream verification can dispatch explicitly instead of inferring from
 // whichever credential happens to be present (the v1 EVM-precedence ambiguity).
+/**
+ * P1-4: EVM SmartAccount enforces the hard limits on-chain (Solidity contract).
+ * Surface this explicitly so callers never present Solana's off-chain limits
+ * as equivalent.
+ */
+export const CHAIN_SECURITY_MODEL = Object.freeze({
+  chain: 'eth',
+  enforcementLevel: 'on-chain-hard',
+  onChainHardLimits: true,
+  onChainWhitelist: true,
+  onChainReplayProtection: true,
+  contract: 'contracts/solidity/src/SmartAccount.sol',
+  notes: 'Per-tx/daily ceilings, session expiry, whitelist (fail-closed, "*" = explicit open), nonce anti-replay and self-escalation guards are enforced by SmartAccount on-chain when deployed; the JS mock mirrors the rules offline.'
+});
+
 export const SIGNATURE_SCHEME_ECDSA = 'ecdsa-secp256k1';
 export const SIGNATURE_SCHEME_ML_DSA_44 = 'ml-dsa-44';
 
@@ -662,10 +677,10 @@ export class SmartAccount {
       return { ok: false, reason: `action "${payload.action}" / method "${payload.method}" touches the allowance surface (out-of-band spend path) and is rejected on-chain (INV-007)` };
     }
 
-    // 5. Whitelist re-enforcement (INV-003, chain-side). Undefined dimensions
-    //    are not constrained (owner's choice); defined ones are enforced.
-    //    contracts/recipients are address-typed (L-3), so both sides are
-    //    parsed before comparison (casing / 0X / EIP-55 no longer diverge).
+    // 5. Whitelist re-enforcement (INV-003, chain-side, P1-3 fail-closed).
+    //    An empty or missing dimension denies (matching Solidity). Explicit
+    //    open is the "*" wildcard. contracts/recipients are address-typed
+    //    (L-3), so both sides are parsed before comparison.
     let contractAddr;
     let recipientAddr;
     try {
@@ -675,19 +690,20 @@ export class SmartAccount {
       return { ok: false, reason: `${e.message} (INV-003)` };
     }
     const wl = s.whitelist;
-    if (wl.allowedChains && !wl.allowedChains.includes(payload.chain)) {
+    const allowed = (list, value) => Array.isArray(list) && (list.includes('*') || list.includes(value));
+    if (!allowed(wl.allowedChains, payload.chain)) {
       return { ok: false, reason: `chain ${payload.chain} not allowed by session whitelist (INV-003)` };
     }
-    if (wl.allowedAssets && !wl.allowedAssets.includes(payload.asset)) {
+    if (!allowed(wl.allowedAssets, payload.asset)) {
       return { ok: false, reason: `asset ${payload.asset} not allowed by session whitelist (INV-003)` };
     }
-    if (wl.allowedContracts && !wl.allowedContracts.includes(contractAddr)) {
+    if (!allowed(wl.allowedContracts, contractAddr)) {
       return { ok: false, reason: `contract ${payload.contract} not allowed by session whitelist (INV-003)` };
     }
-    if (wl.allowedMethods && !wl.allowedMethods.includes(payload.method)) {
+    if (!allowed(wl.allowedMethods, payload.method)) {
       return { ok: false, reason: `method ${payload.method} not allowed by session whitelist (INV-003)` };
     }
-    if (wl.allowedRecipients && !wl.allowedRecipients.includes(recipientAddr)) {
+    if (!allowed(wl.allowedRecipients, recipientAddr)) {
       return { ok: false, reason: `recipient ${payload.recipient} not allowed by session whitelist (INV-003)` };
     }
 
@@ -878,17 +894,22 @@ function parseAddressString(value, field) {
   return value.toLowerCase();
 }
 
+/**
+ * P1-3: whitelist normalization with four explicit states:
+ *   missing / undefined → [] (fail-closed, deny-all — matches Solidity)
+ *   []                  → [] (deny-all)
+ *   ['*']               → ['*'] (explicit open)
+ *   ['a', ...]          → parsed explicit allowlist
+ */
 function normalizeWhitelist(whitelist) {
   const w = whitelist || {};
   const arr = (k) => {
     const v = w[k];
-    if (v === undefined || v === null) return undefined;
-    return Array.isArray(v) ? v : [v];
+    if (v === undefined || v === null) return [];
+    const list = Array.isArray(v) ? v : [v];
+    return list.map((x) => String(x).trim());
   };
-  const addrArr = (k) => {
-    const v = arr(k);
-    return v === undefined ? undefined : v.map((x) => parseAddressString(x, k));
-  };
+  const addrArr = (k) => arr(k).map((x) => (x === '*' ? '*' : parseAddressString(x, k)));
   return {
     allowedChains: arr('allowedChains'),
     allowedAssets: arr('allowedAssets'),

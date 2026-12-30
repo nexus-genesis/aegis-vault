@@ -6,8 +6,8 @@
  * It is spawned by signer.js (spawnSigner) and communicates via stdin/stdout
  * using a JSON-line protocol. It is NOT meant to be imported — only executed.
  *
- * SECURITY MODEL
- * ──────────────
+ * SECURITY MODEL / TRUST BOUNDARY
+ * ────────────────────────────────
  * - Key material is held as ShardedSecret (XOR 2-of-2 shards, never contiguous
  *   plaintext in memory). See secure.js for the boundary statement.
  * - After init, the worker enters a strict read loop: only stdin (JSON-line).
@@ -15,12 +15,15 @@
  *   startup before the first message is processed).
  * - No network access (the process has no listening sockets or outgoing
  *   connections; seccomp at deploy time can enforce this).
- * - Password is received once via stdin (Node.js IPC = Unix domain socket /
- *   named pipe, not the network stack). Not visible in /proc/.../environ
- *   or /proc/.../cmdline.
+ * - Password is received once via stdin (pipe). It is NOT visible in argv or
+ *   environ, but the spawning parent holds the password and envelope at init
+ *   time: a fully compromised parent can decrypt the key offline. Process
+ *   isolation protects the post-init signature surface, not key
+ *   confidentiality against a compromised parent. No KMS/HSM is used.
  * - Idle timeout (default 5 min) ensures the process does not persist
  *   indefinitely.
  * - Input cap (1 MiB per message) prevents OOM-then-swap attacks.
+ * - Error responses are redacted so init failures cannot echo the password.
  *
  * KNOWN LIMITATION — amount-hash unlinkability:
  *   The worker trusts the `amount` field from the parent process. It cannot
@@ -69,6 +72,17 @@ let idleTimer = null;   // Idle timeout timer
 let currentIdleTimeout = 5 * 60 * 1000; // Idle timeout in ms
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
+
+/** Redact secrets from error text before sending it back to the parent. */
+function redactText(text, secrets = []) {
+  let out = String(text ?? '');
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret.length >= 4) {
+      out = out.split(secret).join('[REDACTED]');
+    }
+  }
+  return out.replace(/0x[0-9a-fA-F]{64,}/g, '[REDACTED_HEX]');
+}
 
 /** Write a JSON-line response to stdout. */
 function respond(msg) {
@@ -130,7 +144,7 @@ function handleMessage(msg) {
           respond({ type: 'init_ok', address, policySource: hasBoundPolicy ? 'envelope-bound' : 'parent' });
           resetIdleTimer();
         } catch (e) {
-          respond({ type: 'init_fail', error: e.message });
+          respond({ type: 'init_fail', error: redactText(e.message, [msg.password]) });
         }
         break;
       }

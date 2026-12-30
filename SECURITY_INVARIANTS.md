@@ -69,6 +69,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 - 状态：**Implemented（MCP 面 + 隔离签名子进程，P0-3）**。
   - 已满足：agent-sdk `createAgentIdentity` 强制 ≥8 位密码，返回加密 envelope（`packages/agent-sdk/src/keys.js`）；mcp-server `handleRegisterAgent` 已移除 `default-secure-agent-password` 默认密码回退——无会话身份时必须提供真实密码（P0-1，已有回归测试）；mcp-server `generate_keypair` 不再返回 `privateKeyHex`，仅返回地址与派生链地址，临时私钥用 `secureZero` 即时清零（P0-2，`mcp-server/src/server.js`）；P0-3 起 mcp-server 默认写路径与 agent-sdk `signAgentAsset` 默认路径都把解密密钥交给**隔离签名子进程**（`spawnAgentSigner` → `packages/agent-keys/src/signer.js`）持有并出签。交叉验证加固：mcp-server 的 fallback 钱包改为**惰性物化**——仅在 signer 子进程无法 spawn 时才在主进程恢复密钥（且降级显式可见），正常路径主进程不持有可用密钥材料（否则被攻陷的父进程可直接调 `session.wallet.sign()` 同时绕过隔离 signer 与 worker 策略，令隔离形同虚设）；forum 写路径同样经 signer-backed shim 走隔离 signer 出签。
   - 边界说明：chain-eth/chain-sol 的 `deriveWalletFromPQC` 仍会派生 secp256k1/ed25519 私钥——这是链签名适配器的功能性 API（密钥归持有人/未来 Remote Signer 所有），不属于"面向 Agent 的暴露面"；P0-3 已把 agent-sdk / mcp-server 的默认签名路径纳入隔离签名子进程持有。
+  - **P1-1 威胁模型纠正（已知风险）**：`spawnSigner` 在初始化 IPC 中向子进程传递 `envelope + password`，父进程在 spawn 时同时持有解密材料。若父进程被完全控制，攻击者可直接解密密钥；本地子进程隔离**不是**父进程失陷下的密钥机密性边界，只限制初始化之后的签名请求（受 worker 策略约束）。当前未使用 KMS/HSM；`SIGNER_SECURITY_MODEL.parentCompromiseConfidentiality = 'not-addressed'`、`kmsBacked = false`。需抵御父进程失陷时必须把解密/签名迁入独立认证的 KMS/HSM。
 - 攻击路径测试矩阵：
   - 调用 `generate_keypair` → 响应体不得包含 `privateKeyHex`（已测，`mcp-security.test.js`）。
   - `createAgentIdentity({})` / 短密码 → 必须抛错。
@@ -106,6 +107,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
   - 已有：`createSessionKey` / `checkSessionAccess`（`packages/agent-keys/src/session.js`）；P0-2 新增 `signAgentAsset` 强制会话校验（缺失/伪造/过期/超限/越白名单均 fail closed），并把签名绑定到 intent + 会话上下文（`packages/agent-sdk/src/keys.js`）；会话验签强制要求 `issuerPublicKey`——无发行方验签即拒绝，Agent 不得自我授权会话。P0-3 起 `spawnAgentSigner` 在传入 session 时会从会话硬顶推导 signer 子进程侧 spend policy（`maxPerTx/maxDaily`），使隔离签名子进程独立强制执行同一额度——第二道进程隔离强制层。
   - 缺口：mcp-server 默认执行路径的任务签名（元数据通道）暂不引入会话 key 模型（见 INV-002 分级）；链上策略强制已由 `enforceAmountBinding` 提供（P0-4，`packages/agent-sdk/src/verifier.js`）——含会话过期重放拒绝（P0-4 交叉验证补充：已签载荷在 sessionExpiresAt 过后被链上 verifier 拒绝，无 expiry 字段 fail-closed）。
   - Sprint 2（Solidity 化）：Solidity 合约（`contracts/solidity/src/SmartAccount.sol`）提供完整链上会话层——`registerSession`（owner only，硬限额必填）、`revokeSession`、会话过期/撤销/未注册即时拒绝、whitelist（chain/asset/contract/method/recipient）二次强制、payload 与注册会话的 agentId/issuedAt/expiresAt 一致性校验（`InvalidSession`），并在 `executeFromAgent` 内以 `ecrecover` 复验会话绑定 EVM 地址。
+  - **P1-3 白名单语义统一（fail-closed）**：链上 `_inList` / `_inAddressList` 空数组原为“不限制”，现改为**拒绝**（空/未配置 = deny-all）；显式开放必须写 `"*"`（地址维度内部使用保留哨兵 `address(1)`，`address(1)` 不得作为真实收款人）。JS `chain-eth` 模拟与 `guardrail-x402` 同规则：未配置/空依赖 deny，`"*"` = 显式开放，列表 = 白名单。注意 Solidity 合约测试需 `forge`，本机缺失时由 CI 验证。
 - 攻击路径测试矩阵：
   - 过期会话提交 → `allowed:false`（已测：signAgentAsset 拒签合法签名但已过期的会话）。
   - 会话有效期内签出的载荷在过期后重放 → 链上 `enforceAmountBinding` 拒绝（已测：INV-003/P0-4 交叉验证）。

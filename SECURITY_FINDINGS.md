@@ -154,3 +154,154 @@
   - `withGuardrail()` 以 `doPayment()` 成功返回作为结算确认；真实链上结算场景应由调用方在链上回执确认后显式调用 `guardrail.settle()`。
   - 若调用方同时传入 `spentToday` 与账本内已结算消费，会同时计入（fail-safe 保守，可能误拒但不会突破）。
   - 超时回收是懒触发（下一次读/预占时清理），不是后台定时任务；不调用账本方法时内存记录不会主动删除。
+
+---
+
+## P1-1：Signer Worker 进程隔离的威胁模型与密钥泄露边界
+
+- **问题描述**
+  - `packages/agent-keys/src/signer.js` 原头部声称 “Addressed: Parent process fully compromised”，但 `spawnSigner()` 通过初始化 IPC 向 worker 传递 `envelope` 和 `password`。父进程在 spawn 时同时持有密文和明文密码，完全失陷的父进程可以离线解密或截获初始化消息。
+  - 因此子进程隔离只在**初始化之后**限制“只能请求签名、且受策略约束”，不是父进程失陷下的密钥机密性边界。
+  - 发现附带缺陷：`spawnSigner()` 在初始化失败/超时时原先没有杀死 worker，可能遗留持有分片密钥的子进程。
+  - 未对 worker stderr / init 错误做密码/长十六进制密钥脱敏。
+
+- **源码位置**
+  - `packages/agent-keys/src/signer.js`（原 THREAT MODEL 段落、`spawnSigner` init IPC）
+  - `packages/agent-keys/src/signer-worker.js`（init 错误响应）
+
+- **攻击条件 / 影响**
+  - 父进程被注入/内存泄漏时，攻击者可拿到 envelope + password，直接解密所有 Agent 私钥；还能在 init 阶段记录密码。原文档却声称已处理，属于安全承诺过度。
+
+- **修复方案**
+  - 修改 `signer.js` 头部为 `TRUST BOUNDARY / THREAT MODEL`：明确 `parent process fully compromised` 为 **NOT ADDRESSED**；明确 KMS/HSM 未实现；说明本地进程隔离仅提供初始化后的签名中介。
+  - 新增机器可读 `SIGNER_SECURITY_MODEL`（`parentCompromiseConfidentiality: 'not-addressed'`, `kmsBacked: false`）并导出。
+  - 新增 `redactSignerSecrets()`：父侧 stderr 与 worker init 错误响应脱敏密码/长 hex 私钥；`password` 在 init 帧入队后释放本地引用（best-effort，JS 字符串不可原地清零）。
+  - 初始化失败/超时时主动 `SIGKILL` worker，避免遗留进程。
+  - 更新 `SECURITY_INVARIANTS.md` INV-001 记录已知风险。
+
+- **修改文件**
+  - `packages/agent-keys/src/signer.js`
+  - `packages/agent-keys/src/signer-worker.js`
+  - `packages/agent-keys/src/index.js`
+  - `SECURITY_INVARIANTS.md`
+
+- **对应测试**
+  - `packages/agent-keys/test/security-signer-trust.test.js`（4 个用例）
+
+- **测试结果**
+  - `packages/agent-keys` 测试：**176 tests，176 pass，0 fail**（npm test）。
+
+- **残余风险（必须如实标注）**
+  - **验收标准未满足**：即使父进程被完全控制仍能恢复私钥（密码和 envelope 由父进程提供给 worker）。当前架构无法实现该标准，已明确标为已知风险，不再声称已隔离。
+  - 未接入 KMS/HSM；物理攻击、worker 进程本身失陷、JS 字符串无法可靠清零仍未覆盖。若需抵御父进程失陷，必须迁移到独立认证 KMS/HSM。
+
+---
+
+## P1-2：PQC 根身份与链上地址绑定（架构评估）
+
+- **问题描述**
+  - Agent 根身份为 ML-DSA（PQC），链地址由 PQC 私钥域分离派生；但 EVM `SmartAccount` 链上只验证 secp256k1 地址，链上无法证明地址来自 PQC 根。
+  - 缺少根身份注册记录（PQC 公钥、派生版本、地址、有效期、PQC 根签名），也缺少根身份轮换/全局撤销机制。
+  - 不得把 ML-DSA 身份描述为 EVM 交易签名的后量子替代品。
+
+- **源码/文档位置**
+  - `contracts/solidity/src/SmartAccount.sol`（`ecrecover` / secp256k1 会话验证）
+  - `SECURITY_INVARIANTS.md` §3.0；`docs/ONCHAIN-MLDSA44-VERIFIER-EVALUATION.md`；`docs/SPEND-MANDATE-SPEC.md`；`docs/2026-12-04-pqc-scheme-hardening-log.md`
+
+- **本轮处理**
+  - 只形成技术方案与兼容性评估，**未修改链上协议、密钥格式或派生算法**。
+  - 新增 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`：现状表、信任边界、方案 A/B/C 兼容性、根身份注册/轮换/撤销流程。
+
+- **建议方案**
+  - 短期维持方案 A（链下 PQC 验签 + 链上 ECDSA 锚），但文档/UI 明确边界。
+  - 下一阶段实施方案 B：`RootIdentityRecord`（`rootId`、PQC 公钥/方案、`derivationVersion`、派生地址、有效期、`supersedes`、撤销、PQC 根签名）；先链下校验，可选锚定哈希；不改现有 `registerSession` ABI/存储。
+  - 方案 C（链上 ML-DSA 验签）继续暂不部署（gas 1.2M–9.7M/次）。
+
+- **残余风险**
+  - 当前链上地址与 PQC 根无可验证绑定；根轮换/撤销未实现；链上不具备后量子验签能力。
+
+---
+
+## P1-3：空白白名单默认行为（fail-closed）与跨层语义统一
+
+- **问题描述**
+  - Solidity `SmartAccount._inList` / `_inAddressList` 对空数组返回 `true`（不限制）。
+  - JS `chain-eth` 旧 `normalizeWhitelist` 对缺失维度返回 `undefined`（不限制），对空数组拒绝；`guardrail-x402` 旧 `checkScoping` 对缺失维度不限制、空数组拒绝。
+  - 跨层语义不一致：同一“空白名单”在链上允许、在 JS 侧拒绝；注册遗漏白名单可能导致链上授权过宽。
+  - 缺少显式“开放”状态，无法区分未配置 / 明确禁止 / 明确开放 / 指定白名单。
+
+- **源码位置**
+  - `contracts/solidity/src/SmartAccount.sol` 的 `_inList`、`_inAddressList`、`_toAddressList`
+  - `packages/chain-eth/src/smart-account.js` 的 `normalizeWhitelist` 与执行阶段白名单检查
+  - `packages/guardrail-x402/src/index.js` 的 `normalizeAllowedSet` / `checkScoping`
+
+- **修复方案**
+  - 四状态模型：`unconfigured` / `deny-all` / `open` / `allowlist`。
+  - Solidity：
+    - 空数组改为返回 `false`（fail-closed deny-all）。
+    - 显式开放写 `"*"`；字符串哈希维度匹配 `keccak256("*")`；地址维度在 `_toAddressList` 将 `"*"` 存为保留哨兵 `address(1)`，`_inAddressList` 命中哨兵即允许（文档注明 `address(1)` 不得作为真实收款人）。
+  - `chain-eth` JS 模拟：
+    - `normalizeWhitelist` 缺失/`null`/空数组都归一为 `[]`（deny-all）；`"*"` 保留为显式开放；执行检查使用 `list.includes('*') || list.includes(value)`。
+  - `guardrail-x402`：
+    - `checkScoping` 支持四状态；`requireScoping` 为 true 或 `NODE_ENV === 'production'` 时未配置维度 fail-closed 拒绝；`['*']` 为显式开放；`policyScoped` 标记是否配置。
+  - 更新 `SECURITY_INVARIANTS.md` INV-003。
+
+- **修改文件**
+  - `contracts/solidity/src/SmartAccount.sol`
+  - `packages/chain-eth/src/smart-account.js`
+  - `packages/guardrail-x402/src/index.js`
+  - `SECURITY_INVARIANTS.md`
+
+- **对应测试**
+  - `packages/guardrail-x402/test/security-scoping.test.js`（4 个用例）
+  - `packages/chain-eth/test/security-whitelist.test.js`（5 个用例，含 1 个 P1-4 模型断言）
+  - Solidity 合约测试：本地无 `forge`，**未执行**（环境缺口，需 CI 验证）。
+
+- **测试结果**
+  - `guardrail-x402`：**60 tests，60 pass，0 fail**。
+  - `chain-eth`：**97 tests，89 pass，8 fail**；8 个失败均为基线中的陈旧 `SmartAccount.json` artifact 问题（名单与基线完全一致），新增 5 个用例全部通过。
+  - `agent-keys`：176 pass。
+  - `chain-sol`：7 pass。
+  - guardrail 示例 6 个全通过。
+
+- **残余风险**
+  - Solidity 改动未在本机编译/测试，必须以 CI 的 `forge test` 结果为准。
+  - `guardrail-x402` 未配置白名单在非 production 环境仍保持 legacy 放行（为向后兼容）；生产部署必须设置 `NODE_ENV=production` 或显式 `requireScoping: true`。
+  - Solidity 地址哨兵 `address(1)` 为保留值；若已有白名单包含 address(1) 需迁移。
+
+---
+
+## P1-4：EVM 与 Solana 安全约束不对称
+
+- **问题描述**
+  - EVM SmartAccount 具备链上硬强制（单笔/滚动日累计、会话过期、白名单、nonce、防自我提权）。
+  - Solana `aegis-chain-sol` 只有密钥派生与 ed25519 签验，没有 Program/PDA 级额度或白名单约束；所有限制都是链下软约束。
+  - 原 SDK 未提供机器可读的保护等级，容易被展示成等价保护。
+
+- **源码位置**
+  - `packages/chain-eth/src/smart-account.js`
+  - `packages/chain-sol/src/sol.js`
+  - `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`
+
+- **修复方案**
+  - `aegis-chain-sol` 新增导出 `CHAIN_SECURITY_MODEL`：`enforcementLevel: 'off-chain-soft'`, `onChainHardLimits: false`, `onChainWhitelist: false`, `onChainReplayProtection: false`。
+  - `aegis-chain-eth` 新增导出 `CHAIN_SECURITY_MODEL`：`enforcementLevel: 'on-chain-hard'`, `onChainHardLimits/onChainWhitelist/onChainReplayProtection: true`。
+  - 新增 `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`，逐项对比两条链的链上硬约束/链下软约束及 Solana Program/PDA 未来方向。
+  - 两个包 `index.js` 均导出该模型。
+
+- **修改文件**
+  - `packages/chain-sol/src/sol.js` / `packages/chain-sol/src/index.js`
+  - `packages/chain-eth/src/smart-account.js` / `packages/chain-eth/src/index.js`
+  - `docs/security/CHAIN-ENFORCEMENT-MATRIX.md`
+
+- **对应测试**
+  - `packages/chain-sol/test/security-model.test.js`（1 个用例）
+  - `packages/chain-eth/test/security-whitelist.test.js` 中的 P1-4 断言
+
+- **测试结果**
+  - `chain-sol`：**7 tests，7 pass，0 fail**。
+  - `chain-eth` 新用例通过（见上）。
+
+- **残余风险**
+  - Solana 仍无链上强制；若链下服务失陷，Solana 路径没有最后一道链上防线。Program/PDA 仅列入评估，未实现。
+  - 调用方/UI 必须实际读取 `CHAIN_SECURITY_MODEL` 展示保护等级，否则仍可能误述。

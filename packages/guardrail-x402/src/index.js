@@ -431,32 +431,56 @@ export function createInMemoryNonceRegistry({ ttlMs = 300_000 } = {}) {
   };
 }
 
-function normalizeAllowedSet(value) {
-  if (!Array.isArray(value)) return null;
-  return new Set(value.map((v) => String(v).trim().toLowerCase()));
+function normalizeAllowlist(value) {
+  if (value === undefined || value === null) {
+    return { state: 'unconfigured', values: null };
+  }
+  const list = Array.isArray(value) ? value : [value];
+  if (list.length === 0) {
+    return { state: 'deny-all', values: new Set() };
+  }
+  const normalized = list.map((v) => String(v).trim().toLowerCase());
+  if (normalized.some((v) => v === '*')) {
+    return { state: 'open', values: null };
+  }
+  return { state: 'allowlist', values: new Set(normalized) };
 }
 
 /**
- * P0-3: recipient / asset / chain scoping.
+ * P1-3: recipient / asset / chain scoping with four explicit states:
+ *   unconfigured — field absent; allowed only in legacy mode. In production
+ *                  (or requireScoping:true) it is fail-closed denied.
+ *   deny-all     — explicitly []: denied (fail-closed).
+ *   open         — explicitly ['*']: allowed (owner opted in explicitly).
+ *   allowlist    — explicit entries: must match one of them.
  *
- * A configured list — including an EMPTY one — is enforced fail-closed
- * (empty = deny-all). An absent list leaves that dimension unscoped for
- * backwards compatibility, and the fact is flagged on the snapshot as
- * `policyScoped: false` so downstream audit tools can see the legacy shape.
+ * `policyScoped` is true whenever any dimension is configured (deny-all,
+ * open or allowlist).
  */
-function checkScoping(config, { payTo, asset, chain }) {
-  const recipients = normalizeAllowedSet(config.allowedRecipients);
-  const assets = normalizeAllowedSet(config.allowedAssets);
-  const chains = normalizeAllowedSet(config.allowedChains);
-  const scoped = !!(recipients || assets || chains);
-  if (recipients && !recipients.has(payTo.trim().toLowerCase())) {
-    return { denied: true, scoped, reason: `payTo ${payTo} is not in allowedRecipients (fail-closed)` };
-  }
-  if (assets && !assets.has(asset.trim().toLowerCase())) {
-    return { denied: true, scoped, reason: `asset ${asset} is not in allowedAssets (fail-closed)` };
-  }
-  if (chains && !chains.has(String(chain ?? '').trim().toLowerCase())) {
-    return { denied: true, scoped, reason: `chain ${chain ?? '(none)'} is not in allowedChains (fail-closed)` };
+function checkScoping(config, { payTo, asset, chain }, { requireScoping = false } = {}) {
+  const recipients = normalizeAllowlist(config.allowedRecipients);
+  const assets = normalizeAllowlist(config.allowedAssets);
+  const chains = normalizeAllowlist(config.allowedChains);
+  const scoped = [recipients, assets, chains].some((d) => d.state !== 'unconfigured');
+  const dimensions = [
+    { label: 'allowedRecipients', dimension: recipients, value: payTo.trim().toLowerCase(), display: payTo },
+    { label: 'allowedAssets', dimension: assets, value: asset.trim().toLowerCase(), display: asset },
+    { label: 'allowedChains', dimension: chains, value: String(chain ?? '').trim().toLowerCase(), display: chain ?? '(none)' }
+  ];
+  for (const { label, dimension, value, display } of dimensions) {
+    if (dimension.state === 'open') continue;
+    if (dimension.state === 'deny-all') {
+      return { denied: true, scoped, reason: `${label} is explicitly empty (deny-all, fail-closed)` };
+    }
+    if (dimension.state === 'unconfigured') {
+      if (requireScoping) {
+        return { denied: true, scoped, reason: `${label} is not configured (fail-closed)` };
+      }
+      continue;
+    }
+    if (!dimension.values.has(value)) {
+      return { denied: true, scoped, reason: `${display} is not in ${label} (fail-closed)` };
+    }
   }
   return { denied: false, scoped };
 }
@@ -556,9 +580,12 @@ function settlementBindingErrors(snapshot, settlement) {
  * @returns {{ evaluatePayment: Function, agentId: string }}
  */
 export function createX402Guardrail(options = {}) {
-  const { agentId, policy, spentToday, sign, snapshotTtlMs = 300_000, spendLedger, now } = options;
+  const { agentId, policy, spentToday, sign, snapshotTtlMs = 300_000, spendLedger, now, requireScoping } = options;
   const clock = typeof now === 'function' ? now : () => Date.now();
   const ledger = spendLedger || createInMemorySpendLedger({ ttlMs: snapshotTtlMs, now: clock });
+  const failClosedScoping = requireScoping !== undefined
+    ? requireScoping === true
+    : process.env.NODE_ENV === 'production';
   if (!agentId || typeof agentId !== 'string') {
     throw new TypeError('agentId is required');
   }
@@ -607,7 +634,7 @@ export function createX402Guardrail(options = {}) {
 
     // P0-3: scope the payment to the recipients / assets / chains the human
     // allowed. A configured list (even empty) is enforced fail-closed.
-    const scoping = checkScoping(spendConfig, { payTo, asset, chain });
+    const scoping = checkScoping(spendConfig, { payTo, asset, chain }, { requireScoping: failClosedScoping });
     if (scoping.denied) {
       return { decision: DECISIONS.DENY, reason: scoping.reason, policyScoped: scoping.scoped };
     }

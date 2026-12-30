@@ -49,6 +49,11 @@ import { DenyList } from "./DenyList.sol";
  */
 contract SmartAccount {
     uint256 internal constant MILLIS_PER_SECOND = 1000;
+    // P1-3: empty whitelist arrays are FAIL-CLOSED (deny-all). An explicit
+    // open policy is written as the string "*" at registration; for address
+    // dimensions it is stored as this reserved sentinel (address(1)) and
+    // matches every address. Do not use address(1) as a real recipient.
+    address internal constant WILDCARD_ADDRESS = address(uint160(1));
     // ── Types ─────────────────────────────────────────────────────────────
     struct Session {
         bytes32 id;
@@ -760,6 +765,10 @@ contract SmartAccount {
     function _toAddressList(string[] calldata arr) internal pure returns (address[] memory out) {
         out = new address[](arr.length);
         for (uint256 i = 0; i < arr.length; i++) {
+            if (keccak256(bytes(arr[i])) == keccak256(bytes("*"))) {
+                out[i] = WILDCARD_ADDRESS; // explicit open
+                continue;
+            }
             address a = _parseAddress(arr[i]);
             if (a == address(0)) revert InvalidWhitelistAddress(arr[i]);
             out[i] = a;
@@ -767,8 +776,10 @@ contract SmartAccount {
     }
 
     function _inAddressList(address[] storage list, address value) internal view returns (bool) {
-        if (list.length == 0) return true; // empty whitelist = unrestricted
-        for (uint256 i = 0; i < list.length; i++) if (list[i] == value) return true;
+        if (list.length == 0) return false; // P1-3: empty whitelist = deny-all (fail-closed)
+        for (uint256 i = 0; i < list.length; i++) {
+            if (list[i] == WILDCARD_ADDRESS || list[i] == value) return true;
+        }
         return false;
     }
 
@@ -786,9 +797,12 @@ contract SmartAccount {
     }
 
     function _inList(bytes32[] storage list, string calldata value) internal view returns (bool) {
-        if (list.length == 0) return true; // empty whitelist = unrestricted
+        if (list.length == 0) return false; // P1-3: empty whitelist = deny-all (fail-closed)
         bytes32 h = keccak256(bytes(value));
-        for (uint256 i = 0; i < list.length; i++) if (list[i] == h) return true;
+        bytes32 wildcard = keccak256(bytes("*"));
+        for (uint256 i = 0; i < list.length; i++) {
+            if (list[i] == wildcard || list[i] == h) return true;
+        }
         return false;
     }
 
