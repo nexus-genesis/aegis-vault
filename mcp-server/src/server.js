@@ -73,11 +73,11 @@ import {
   isBrakeProtectionRequired,
   verifyBrakeCallerToken,
   verifyBrakeApproval,
-  consumeBrakeApproval,
   assertBrakeProtectionReady,
   normalizeBrakeReduceLimits,
   brakeReduceLimitApprovalParams,
 } from './brake-approval.js';
+import { consumeBrakeApprovalNonce } from './brake-nonce-store.js';
 import {
   incr,
   snapshot,
@@ -637,7 +637,12 @@ function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params
     env: process.env,
     forbiddenAddresses: [entry.owner, entry.emergencyKey],
   });
-  consumeBrakeApproval(approval.nonce, approval.expiresAt, brakeApprovalConsumed);
+  consumeBrakeApprovalNonce({
+    nonce: approval.nonce,
+    expiresAt: approval.expiresAt,
+    env: process.env,
+    memoryStore: brakeApprovalConsumed,
+  });
   return {
     required: true,
     callerId: caller.callerId,

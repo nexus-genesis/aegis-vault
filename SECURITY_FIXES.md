@@ -1,4 +1,4 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~11 补充）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~12 补充）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`（本地提交；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交）
@@ -32,7 +32,7 @@
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
-| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口；特权刹车工具无调用方认证/二次审批；缺 pause/resume/emergencyReduceLimit 工具 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产 preflight 强制配置；任务 10 新增 pause/resume/emergency_reduce_limit 工具并接入同一认证/审批/审计包装；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`brake-approval.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`mcp-brake-approval.test.js`（10）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
+| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口；特权刹车工具无调用方认证/二次审批；缺 pause/resume/emergencyReduceLimit 工具 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产 preflight 强制配置；任务 10 新增 pause/resume/emergency_reduce_limit 工具并接入同一认证/审批/审计包装；任务 12 新增审批 nonce SQLite 持久化/共享存储并纳入生产 preflight；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`brake-approval.js`、`brake-nonce-store.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`mcp-brake-approval.test.js`（11）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
 
 ## 2. 逐项修改前后
 
@@ -168,6 +168,16 @@
   - **诚实边界**：本地已通过 Node 全量、Solidity 108/108（forge v1.11.0 + pinned solc 0.8.24）、Rust 23/23（Rust 1.101.0 GNU）验证并加入防回退测试；**本轮环境无法实际触发 GitHub Actions 运行**，CI runner 上的 foundry-toolchain v1.11.0 / Rust 1.101.0 拉取、Solana crate Linux 编译与 Node 22.x 全套回归仍需在真实 CI 首次运行确认；`solana-guard` 仍仅纯逻辑单测，未做 SBF 构建/runtime E2E/部署。
 - **测试**：`test/ci-toolchain-pins.test.js` **1/1 pass**；根 Node 全量 **868/868 pass**（任务 11 后实测）；Solidity **108/108**、Rust **23/23** 保持通过（本地复验基线）。
 
+#### 任务 12 补充：MCP 刹车审批 nonce 持久化/共享防重放存储（P1-5 / R-P1-5-REVOKE）
+
+- **修改前**：任务 9/10 已消费审批 nonce 仅存于当前 MCP server 进程内存 Map，MCP server 重启/同机多实例后可在审批有效期内重放同一审批；生产 preflight 只要求 approver 地址与 callerToken。
+- **修改后**（新增 `mcp-server/src/brake-nonce-store.js`，接入 `server.js` 与 `brake-approval.js`）：
+  - `consumeBrakeApprovalNonce({ nonce, expiresAt, now, env, memoryStore })`：配置 `MCP_BRAKE_NONCE_STORE_FILE` 时使用 `node:sqlite` 文件数据库（`BEGIN IMMEDIATE` 事务内删除 `expires_at <= now` 过期 nonce + `INSERT OR IGNORE` 唯一 nonce；重复 `changes===0` → `APPROVAL_REPLAYED`；数据库不可用/路径非法/无 `node:sqlite` → `APPROVAL_STORE_UNAVAILABLE` fail-closed，绝不静默退回内存 Map）；未配置该 env 时退回内存 Map（仅本地开发/单实例）。
+  - 生产/严格启动 preflight `brakeProtectionConfigErrors` 新增要求 `MCP_BRAKE_NONCE_STORE_FILE` 非空，缺失则 `BRAKE_PROTECTION_CONFIG_INVALID` 拒绝启动；审批人/调用方 token 配置齐全但缺共享 nonce 存储仍拒绝启动。
+  - 处理器 `authorizeBrakeCall` 改调 `consumeBrakeApprovalNonce`；成功消费写入 SQLite 文件，同机多实例/重启后仍能拒绝重放。
+  - **诚实边界**：SQLite 文件仅覆盖同机/共享卷多实例与重启持久化，**跨主机多实例**仍需共享 Redis/DB（或单实例审批网关），不在弱一致网络文件系统上部署；`node:sqlite` 仍为 Node experimental feature（Node ≥22.5，CI 固定 22.x/24.x）；nonce 清理依赖多实例时钟同步；跨主机集中式 nonce 适配器尚未实现。
+- **测试**：`mcp-brake-approval.test.js` 新增 1 个用例（总数 **11/11 pass**）：SQLite 持久化消费 + 全新 memoryStore 仍 `APPROVAL_REPLAYED`、表内仅 1 条记录、过期 nonce 清理后可复用、存储路径为目录时 `APPROVAL_STORE_UNAVAILABLE`、处理器在存储不可用时广播前拒绝、空路径 fail-closed；现有 freeze 成功用例额外断言 nonce 已写入 SQLite 表。`mcp-server` 全量 **300/300 pass**；根 Node 全量 **869/869 pass**（任务 12 后实测）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -212,5 +222,5 @@
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 11 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 12 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

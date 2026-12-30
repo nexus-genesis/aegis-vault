@@ -133,6 +133,13 @@ export function brakeProtectionConfigErrors(env = process.env) {
       errors.push(`MCP_BRAKE_APPROVAL_TTL_MS must be a positive integer <= ${MAX_BRAKE_APPROVAL_TTL_MS}`);
     }
   }
+
+  const nonceFile = typeof e.MCP_BRAKE_NONCE_STORE_FILE === 'string'
+    ? e.MCP_BRAKE_NONCE_STORE_FILE.trim()
+    : '';
+  if (!nonceFile) {
+    errors.push('MCP_BRAKE_NONCE_STORE_FILE is required (shared/durable approval nonce store for multi-instance replay protection)');
+  }
   return errors;
 }
 

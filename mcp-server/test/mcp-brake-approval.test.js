@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ethers } from 'ethers';
@@ -34,6 +35,10 @@ import {
   normalizeBrakeReduceLimits,
   brakeReduceLimitApprovalParams,
 } from '../src/brake-approval.js';
+import {
+  consumeBrakeApprovalNonce,
+  consumeSqliteBrakeApprovalNonce,
+} from '../src/brake-nonce-store.js';
 
 process.env.CHAIN_ALLOW_LOCAL = '1';
 
@@ -68,8 +73,10 @@ const READ_ABI = [
 const savedEnv = {};
 const BRAKE_ENV_KEYS = [
   'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_CALLER_ID',
-  'MCP_BRAKE_APPROVAL_TTL_MS', 'MCP_BRAKE_REQUIRE_APPROVAL',
+  'MCP_BRAKE_APPROVAL_TTL_MS', 'MCP_BRAKE_REQUIRE_APPROVAL', 'MCP_BRAKE_NONCE_STORE_FILE',
 ];
+const NONCE_TMP_DIR = mkdtempSync(join(tmpdir(), 'brake-nonce-'));
+const NONCE_DB_FILE = join(NONCE_TMP_DIR, 'nonces.sqlite');
 
 let server;
 let client;
@@ -79,6 +86,7 @@ before(async () => {
   process.env.MCP_BRAKE_APPROVER_ADDRESS = approver.address;
   process.env.MCP_BRAKE_CALLER_TOKEN = CALLER_TOKEN;
   process.env.MCP_BRAKE_CALLER_ID = CALLER_ID;
+  process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
   __resetSmartAccountForTest();
   server = createServer();
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -92,6 +100,7 @@ beforeEach(() => {
   process.env.MCP_BRAKE_APPROVER_ADDRESS = approver.address;
   process.env.MCP_BRAKE_CALLER_TOKEN = CALLER_TOKEN;
   process.env.MCP_BRAKE_CALLER_ID = CALLER_ID;
+  process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
   delete process.env.MCP_BRAKE_APPROVAL_TTL_MS;
 });
 
@@ -103,6 +112,7 @@ after(async () => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
+  try { rmSync(NONCE_TMP_DIR, { recursive: true, force: true }); } catch { /* best-effort */ }
 });
 
 async function callTool(name, args = {}) {
@@ -165,31 +175,45 @@ test('[任务9] 生产 preflight 配置枚举与强制策略边界', () => {
   assert.equal(isBrakeProtectionRequired({ MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN }, 'local'), true);
 
   const emptyErrors = brakeProtectionConfigErrors({});
-  assert.equal(emptyErrors.length, 2);
+  assert.equal(emptyErrors.length, 3);
   assert.ok(emptyErrors.some((e) => /MCP_BRAKE_APPROVER_ADDRESS/.test(e)));
   assert.ok(emptyErrors.some((e) => /MCP_BRAKE_CALLER_TOKEN/.test(e)));
+  assert.ok(emptyErrors.some((e) => /MCP_BRAKE_NONCE_STORE_FILE/.test(e)));
 
   const bad = brakeProtectionConfigErrors({
     MCP_BRAKE_APPROVER_ADDRESS: '0x1234',
     MCP_BRAKE_CALLER_TOKEN: 'short',
     MCP_BRAKE_APPROVAL_TTL_MS: '9999999999',
+    MCP_BRAKE_NONCE_STORE_FILE: NONCE_DB_FILE,
   });
   assert.equal(bad.length, 3);
   assert.ok(bad.some((e) => /valid address/.test(e)));
   assert.ok(bad.some((e) => /at least 16/.test(e)));
   assert.ok(bad.some((e) => /positive integer/.test(e)));
 
-  const valid = { MCP_BRAKE_APPROVER_ADDRESS: approver.address, MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN };
+  const valid = {
+    MCP_BRAKE_APPROVER_ADDRESS: approver.address,
+    MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN,
+    MCP_BRAKE_NONCE_STORE_FILE: NONCE_DB_FILE,
+  };
   assert.deepEqual(brakeProtectionConfigErrors(valid), []);
   assert.deepEqual(assertBrakeProtectionReady(valid), { ok: true });
   const validWithTtl = { ...valid, MCP_BRAKE_APPROVAL_TTL_MS: String(DEFAULT_BRAKE_APPROVAL_TTL_MS) };
   assert.deepEqual(brakeProtectionConfigErrors(validWithTtl), []);
 
+  // 其他项齐全但缺 nonce 存储路径 → 仍拒绝（生产不得退回进程内存 Map）
+  const missingStore = brakeProtectionConfigErrors({
+    MCP_BRAKE_APPROVER_ADDRESS: approver.address,
+    MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN,
+  });
+  assert.equal(missingStore.length, 1);
+  assert.match(missingStore[0], /MCP_BRAKE_NONCE_STORE_FILE/);
+
   let caught;
   try { assertBrakeProtectionReady({}); } catch (err) { caught = err; }
   assert.ok(caught);
   assert.equal(caught.code, 'BRAKE_PROTECTION_CONFIG_INVALID');
-  assert.equal(caught.errors.length, 2);
+  assert.equal(caught.errors.length, 3);
 });
 
 test('[任务9] callerToken 认证：缺失/错误/正确与 token 不泄露', () => {
@@ -358,6 +382,15 @@ test('[任务9] freeze：合法 callerToken + 独立审批成功，审计含 cal
   assert.equal(done.callerId, CALLER_ID);
   assert.equal(done.approvalNonce, nonce);
   assert.equal(done.txId, out.txHash);
+
+  // 任务 12：审批 nonce 已持久化到 SQLite 共享存储（不是仅进程内存）
+  const db = new DatabaseSync(process.env.MCP_BRAKE_NONCE_STORE_FILE);
+  try {
+    const row = db.prepare('SELECT nonce FROM brake_consumed_nonces WHERE nonce = ?').get(nonce);
+    assert.ok(row, 'approval nonce must be persisted to configured nonce store');
+  } finally {
+    db.close();
+  }
 
   // 同一审批重放：被拒且不产生第二次成功审计/广播
   const replay = await callTool('smart_account_freeze', {
@@ -636,6 +669,75 @@ test('[任务10] emergency_reduce_limit：审批绑定 maxPerTx/maxDaily 与会�
   assert.equal(replay.code, 'APPROVAL_REPLAYED');
 });
 
+test('[任务12] SQLite 共享 nonce 存储：跨实例/重启持久化防重放、过期清理与 fail-closed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'brake-nonce-shared-'));
+  const file = join(dir, 'shared-nonces.sqlite');
+  const now = Date.now();
+  const env = { MCP_BRAKE_NONCE_STORE_FILE: file };
+  try {
+    const first = consumeBrakeApprovalNonce({
+      nonce: 'shared-nonce-01', expiresAt: now + 60_000, now, env, memoryStore: new Map(),
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.store, 'sqlite');
+
+    // 全新的 memoryStore 仍拒绝：防重放依赖持久化 SQLite 而不是进程内存
+    assert.throws(
+      () => consumeBrakeApprovalNonce({
+        nonce: 'shared-nonce-01', expiresAt: now + 60_000, now, env, memoryStore: new Map(),
+      }),
+      (e) => e.code === 'APPROVAL_REPLAYED',
+    );
+
+    const db = new DatabaseSync(file);
+    try {
+      const rows = db.prepare('SELECT nonce, expires_at FROM brake_consumed_nonces').all();
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].nonce, 'shared-nonce-01');
+    } finally {
+      db.close();
+    }
+
+    // 过期 nonce 在下次消费时清理：过期后同 nonce 可重新使用（旧审批本身已过期）
+    consumeBrakeApprovalNonce({ nonce: 'expire-nonce-01', expiresAt: now + 10, now, env });
+    consumeBrakeApprovalNonce({ nonce: 'later-nonce-01', expiresAt: now + 1000, now: now + 20, env });
+    const reused = consumeBrakeApprovalNonce({ nonce: 'expire-nonce-01', expiresAt: now + 1000, now: now + 20, env });
+    assert.equal(reused.ok, true);
+
+    // 存储路径不可用（目录）→ APPROVAL_STORE_UNAVAILABLE fail-closed
+    assert.throws(
+      () => consumeBrakeApprovalNonce({ nonce: 'fail-nonce-01', expiresAt: now + 1000, now, env: { MCP_BRAKE_NONCE_STORE_FILE: dir } }),
+      (e) => e.code === 'APPROVAL_STORE_UNAVAILABLE',
+    );
+
+    // 处理器路径同样 fail-closed：合法审批也因 nonce 存储不可用而广播前拒绝
+    const setup = await setupAccount();
+    const savedFile = process.env.MCP_BRAKE_NONCE_STORE_FILE;
+    process.env.MCP_BRAKE_NONCE_STORE_FILE = dir;
+    try {
+      const { approval } = await signApproval({
+        action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+      });
+      const out = await callTool('smart_account_freeze', {
+        accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval,
+      });
+      assert.equal(out.isError, true, JSON.stringify(out));
+      assert.equal(out.code, 'APPROVAL_STORE_UNAVAILABLE');
+      assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+    } finally {
+      process.env.MCP_BRAKE_NONCE_STORE_FILE = savedFile;
+    }
+
+    // 直接使用 sqlite 消费入口的必需错误映射
+    assert.throws(
+      () => consumeSqliteBrakeApprovalNonce('', 'n-1', now + 1000, now),
+      (e) => e.code === 'APPROVAL_STORE_UNAVAILABLE',
+    );
+  } finally {
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+  }
+});
+
 test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配置时 createServer 拒绝启动', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'brake-preflight-'));
   const artifact = join(dir, 'AuditAnchor.json');
@@ -643,7 +745,7 @@ test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配
   const keys = [
     'AUDIT_PRODUCTION_STRICT', 'AUDIT_LOG_FILE', 'AUDIT_REQUIRE_DURABLE',
     'AUDIT_ANCHOR_INTERVAL_MS', 'AUDIT_ANCHOR_CONTRACT', 'AUDIT_ANCHOR_ARTIFACT',
-    'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN',
+    'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_NONCE_STORE_FILE',
   ];
   const backup = {};
   for (const k of keys) backup[k] = process.env[k];
@@ -656,6 +758,7 @@ test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配
     process.env.AUDIT_ANCHOR_ARTIFACT = artifact;
     delete process.env.MCP_BRAKE_APPROVER_ADDRESS;
     delete process.env.MCP_BRAKE_CALLER_TOKEN;
+    delete process.env.MCP_BRAKE_NONCE_STORE_FILE;
     let caught;
     try {
       createServer();
@@ -665,7 +768,22 @@ test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配
     assert.ok(caught, 'createServer must fail closed without brake protection config');
     assert.equal(caught.code, 'BRAKE_PROTECTION_CONFIG_INVALID');
     assert.ok(Array.isArray(caught.errors));
-    assert.equal(caught.errors.length, 2);
+    assert.equal(caught.errors.length, 3);
+    assert.ok(caught.errors.some((e) => /MCP_BRAKE_NONCE_STORE_FILE/.test(e)));
+
+    // 只补 approver + token 但不配共享 nonce 存储 → 仍拒绝启动
+    process.env.MCP_BRAKE_APPROVER_ADDRESS = approver.address;
+    process.env.MCP_BRAKE_CALLER_TOKEN = CALLER_TOKEN;
+    let caught2;
+    try {
+      createServer();
+    } catch (err) {
+      caught2 = err;
+    }
+    assert.ok(caught2);
+    assert.equal(caught2.code, 'BRAKE_PROTECTION_CONFIG_INVALID');
+    assert.equal(caught2.errors.length, 1);
+    assert.match(caught2.errors[0], /MCP_BRAKE_NONCE_STORE_FILE/);
   } finally {
     for (const [k, v] of Object.entries(backup)) {
       if (v === undefined) delete process.env[k];
