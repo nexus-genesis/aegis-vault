@@ -2,27 +2,27 @@
 
 > 日期：2026-12-30
 > 仓库：`aegis-vault`
-> 分支：`security/p0-remediation`（任务 3 及之前已推送 `origin/security/p0-remediation`；任务 4 为本地提交）
+> 分支：`security/p0-remediation`（任务 3~5 已推送 `origin/security/p0-remediation`；任务 6 为本地提交）
 > 范围：只在 `aegis-vault` 整改；`NexusGenesis` 视为归档旧主线，未修改
 > 状态口径：严格区分 `SPECIFIED / IMPLEMENTED / TESTED / SECURITY-REVIEWED / PRODUCTION-READY`；本轮最多达到 **TESTED（Node 本地 + Solidity 本地）**，**未**宣称生产可用
 
 ## 1. 执行摘要
 
-本轮按《Agent 支付系统安全整改任务书 V1.0》完成四轮修复、第五轮全量回归与后续任务 1~5，覆盖 P0-1（AP2）、P0-2（x402）、P0-3（预算并发/状态机）、P1-1（Signer 威胁模型）、P1-2（PQC 根身份记录方案 B）、P1-3（白名单 fail-closed）、P1-4（EVM/Solana 安全等级 + 任务 5 Solana Program/PDA 源码）、P1-5（审计日志完整性）。
+本轮按《Agent 支付系统安全整改任务书 V1.0》完成四轮修复、第五轮全量回归与后续任务 1~6，覆盖 P0-1（AP2）、P0-2（x402）、P0-3（预算并发/状态机）、P1-1（Signer 威胁模型）、P1-2（PQC 根身份记录方案 B）、P1-3（白名单 fail-closed）、P1-4（EVM/Solana 安全等级 + 任务 5 Solana Program/PDA 源码）、P1-5（审计日志完整性 + 任务 6 MCP 刹车工具入口）。
 
 核心结果：
-- 新增攻击/验收测试 **96 个**（原 66 + 任务 2 共享账本 5 + 任务 3 链上审计/配置 9 + 任务 4 PQC 根身份 16；均先复现失败再修复转绿，除早期 P1-2 文档评估）；另有任务 5 Rust Solana Program 单元测试 **23 个**。
-- 全量 Node 测试从基线 **750 tests / 721 pass / 29 fail** 变为 **835 tests / 835 pass / 0 fail**；通过 pinned solc 0.8.24 重建 artifact 后，基线 29 个陈旧 artifact 失败全部消除。
+- 新增攻击/验收测试 **103 个**（原 66 + 任务 2 共享账本 5 + 任务 3 链上审计/配置 9 + 任务 4 PQC 根身份 16 + 任务 6 MCP 刹车工具 7；均先复现失败再修复转绿，除早期 P1-2 文档评估）；另有任务 5 Rust Solana Program 单元测试 **23 个**。
+- 全量 Node 测试从基线 **750 tests / 721 pass / 29 fail** 变为 **842 tests / 842 pass / 0 fail**；通过 pinned solc 0.8.24 重建 artifact 后，基线 29 个陈旧 artifact 失败全部消除。
 - Solidity 合约测试（Foundry v1.11.0 临时二进制 + solc 0.8.24）：**108/108 pass**（原 94 + P1-3 白名单专项 3 + P1-2 根身份注册表 11；含 fuzz）。
 - Rust Solana Program 测试（`aegis-guard-solana`，临时 MSYS2 MinGW + Rust GNU 工具链）：**23/23 pass**（仅纯逻辑/指令编码/PDA 确定性；未做 Solana runtime E2E、未构建 SBF、未部署）。
-- 未删除/篡改任何原有失败测试；未真实链上支付/部署；未提交 `main`；任务 3 及之前已推送 `origin/security/p0-remediation`，任务 4/5 为本地提交。
-- 主要未解决项：Signer 父进程完全失陷（不实声明已纠正但未防护）、Solana Program 未部署/未 runtime 验证因此仍为链下软约束、链上 PQC 验签未实现（根身份注册表为受信管理员清单 + 链下 PQC 签名声明，不证明公钥确定性派生，`SmartAccount` 未强制绑定）、跨主机共享账本适配未完成、外部独立评审未完成；同机共享账本、审计生产链路、方案 B 根身份记录/轮换/撤销与 Solana Program/PDA 源码已完成。
+- 未删除/篡改任何原有失败测试；未真实链上支付/部署；未提交 `main`；任务 3 及之前与任务 4/5 已推送 `origin/security/p0-remediation`，任务 6 为本地提交。
+- 主要未解决项：Signer 父进程完全失陷（不实声明已纠正但未防护）、Solana Program 未部署/未 runtime 验证因此仍为链下软约束、链上 PQC 验签未实现（根身份注册表为受信管理员清单 + 链下 PQC 签名声明，不证明公钥确定性派生，`SmartAccount` 未强制绑定）、跨主机共享账本适配未完成、外部独立评审未完成；同机共享账本、审计生产链路与 MCP 刹车工具入口、方案 B 根身份记录/轮换/撤销与 Solana Program/PDA 源码已完成。
 
 ## 2. 范围与约束确认
 
 - 仅在 `D:\trae_projects\aegis-vault` 修改；`NexusGenesis` 工作区原有变更/敏感文件未被触碰。
 - 工具链：pinned solc 0.8.24 下载至 gitignored `contracts/solidity/bin/`；Foundry v1.11.0 临时下载至系统 temp 执行；两者均未提交仓库/未全局安装，CI 需固定相同版本。
-- 所有提交在 `security/p0-remediation` 分支完成：`ced454d` → `98f2e43` → `a07db38` → `8167cac` → `49462ee` → `d2eddd5` → `c3b60f0` → `decc93c`（Contracts/P1-3）→ `e59ad83`（任务 2）→ `ec709cf`（任务 3，已推送）→ `c0c03fe`（任务 4，未推送）→ 任务 5 本地提交（未推送）。
+- 所有提交在 `security/p0-remediation` 分支完成：`ced454d` → `98f2e43` → `a07db38` → `8167cac` → `49462ee` → `d2eddd5` → `c3b60f0` → `decc93c`（Contracts/P1-3）→ `e59ad83`（任务 2）→ `ec709cf`（任务 3）→ `c0c03fe`（任务 4）→ `51d5a51`（任务 5；以上均已推送）→ 任务 6 本地提交（未推送）。
 - 未改生产密钥、部署配置、RPC/链上环境。
 
 ## 3. 交付文档
@@ -57,8 +57,8 @@
 | `aegis-guardrail-mandate` | 28 | 28 | 0 | — |
 | `aegis-guardrail-x402` | 65 | 65 | 0 | 含 P0-2 15 + P0-3 11 + P1-3 4 + 任务2 5 |
 | `aegis-erc8004` | 15 | 15 | 0 | — |
-| `aegis-agent-mcp`（mcp-server） | 282 | 282 | 0 | 含 P1-5 14 + 任务3 5 |
-| **合计** | **835** | **835** | **0** | 全绿 |
+| `aegis-agent-mcp`（mcp-server） | 289 | 289 | 0 | 含 P1-5 14 + 任务3 5 + 任务6 7 |
+| **合计** | **842** | **842** | **0** | 全绿 |
 
 - `packages/agent-keys-cli` / `packages/agent-keys-mcp` 无 `test` 脚本（`--if-present` 跳过）。
 - `npm run test:guardrail-examples`：**6/6 PASS**（airook/jarvisclaw/langston/logicnodes/octodamus/stratalize）。
@@ -84,20 +84,20 @@
 - P1-2：第一轮完成评估文档；任务 4 按方案 B 实现链下 `RootIdentityRecord` ML-DSA 签名/验签 + 独立链上 `RootIdentityRegistry` 注册/轮换/撤销（不改 `SmartAccount` ABI/存储/验签）。诚实边界：链上不验证 ML-DSA，注册表由受信 `registryKey` 管理；记录是 PQC 根私钥持有者签名的地址声明，不证明公钥确定性派生；`SmartAccount` 不强制 session 地址等于记录地址。
 - P1-3：JS 侧（x402/chain-eth）与 Solidity 合约均已修复并测试（合约 3 个专项用例通过）。
 - P1-4：已导出 `CHAIN_SECURITY_MODEL` 与矩阵文档；任务 5 新增 Solana `aegis-guard` Program/PDA 源码与 Rust 单元测试（23/23），但未 runtime E2E/未部署，`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`，**Solana 链上强制尚未生效**。
-- P1-5：事件 ID/时间/Agent/授权/交易 ID/序号/hash 链、重复与乱序检测、写失败 fail-closed、多实例文件锁、checkpoint+外部锚定 `strictTail` 截断检测、备份恢复测试、SmartAccount 内存路径 + ChainConnection 链上广播路径特权操作审计、生产审计配置启动 preflight 均已实现并测试。
+- P1-5：事件 ID/时间/Agent/授权/交易 ID/序号/hash 链、重复与乱序检测、写失败 fail-closed、多实例文件锁、checkpoint+外部锚定 `strictTail` 截断检测、备份恢复测试、SmartAccount 内存路径 + ChainConnection 链上广播路径特权操作审计、生产审计配置启动 preflight、任务 6 的 MCP revoke/freeze/unfreeze 刹车工具入口（角色签名校验 + 广播前审计 fail-closed + 会话 revoked 元数据持久化）均已实现并测试。
 
 ### Q3：哪些已通过攻击测试？
-- AP2 10 个、x402 15 个、预算账本 11 个 + 任务 2 共享账本 5 个、P1-1 4 个、P1-3 11 个（guardrail 4 + chain-eth 4 + Solidity 3）、P1-4 2 个、P1-5 16 个（mcp 14 + chain-eth 2）+ 任务 3 链上审计/配置 9 个、任务 4 PQC 根身份 16 个（chain-eth 5 + Solidity 11），合计 96 个新增测试全部通过；原有回归全绿（Node 835/835，Solidity 108/108）。任务 5 Rust `aegis-guard` 23/23（19 policy + 3 instruction + `test_id`）；未做 Solana runtime E2E。
-- 攻击覆盖包括：授权 100 改 101/1000、换币种/资产/收款人/链、明细合计篡改、异步窗口篡改、并发双花（同机多进程 SQLite）、重复幂等键、重启/跨日/TTL、空白名单四态、审计重复/修改/删除（中间+尾部）/插入/重排/乱序/多进程并发/写失败/截断/灾难恢复、链上广播前审计 fail-closed、PQC 根记录字段篡改/过期/supersedes/派生地址、根注册表权限/轮换/撤销/时间窗。
+- AP2 10 个、x402 15 个、预算账本 11 个 + 任务 2 共享账本 5 个、P1-1 4 个、P1-3 11 个（guardrail 4 + chain-eth 4 + Solidity 3）、P1-4 2 个、P1-5 16 个（mcp 14 + chain-eth 2）+ 任务 3 链上审计/配置 9 个、任务 4 PQC 根身份 16 个（chain-eth 5 + Solidity 11）+ 任务 6 MCP 刹车工具 7 个，合计 103 个新增测试全部通过；原有回归全绿（Node 842/842，Solidity 108/108）。任务 5 Rust `aegis-guard` 23/23（19 policy + 3 instruction + `test_id`）；未做 Solana runtime E2E。
+- 攻击覆盖包括：授权 100 改 101/1000、换币种/资产/收款人/链、明细合计篡改、异步窗口篡改、并发双花（同机多进程 SQLite）、重复幂等键、重启/跨日/TTL、空白名单四态、审计重复/修改/删除（中间+尾部）/插入/重排/乱序/多进程并发/写失败/截断/灾难恢复、链上广播前审计 fail-closed、PQC 根记录字段篡改/过期/supersedes/派生地址、根注册表权限/轮换/撤销/时间窗、MCP 刹车工具错误角色 key/审计不可用/冷却期/链上状态与审计联动。
 
 ### Q4：哪些未解决？
 - Signer 父进程完全失陷（无 KMS/HSM）→ **NOT ADDRESSED**。
 - PQC 根身份：方案 B 的独立 `RootIdentityRegistry` 与链下记录签名/验签已实现（注册/轮换/撤销），但**链上不验证 ML-DSA**（受信 `registryKey` 清单）、**不证明公钥确定性派生**、`SmartAccount` 不自动强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上 PQC 验签仍未实现。
 - ~~Solidity P1-3 白名单改动未编译验证；94 个 Solidity 测试未执行~~ → 已解决：108/108 合约测试通过（含 3 个 P1-3 专项 + 11 个根身份注册表）。
-- ~~基线 29 个陈旧 artifact 失败未在本机修复~~ → 已解决：重建 artifact 后 Node 835/835 全绿。
+- ~~基线 29 个陈旧 artifact 失败未在本机修复~~ → 已解决：重建 artifact 后 Node 842/842 全绿。
 - Solana Program/PDA 源码（`contracts/solana/aegis-guard`）已实现并通过 23 个 Rust 单元测试，但未做 Solana runtime/validator 端到端验证、未构建 SBF、未部署，对外仍为链下软约束；仍需部署前替换占位 ID、集成测试与评审。
 - 同机多进程预算账本已补 SQLite 适配器（`createSqliteSpendLedger`，WAL + `BEGIN IMMEDIATE`，多进程并发/幂等测试通过）；跨主机/弱一致网络存储仍需 Redis/DB 适配器。
-- 审计多实例文件锁依赖共享文件系统；本地 checkpoint 无法防目录级同时删除；链上锚定服务默认关闭，生产需按 preflight 配置 `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1` + `AUDIT_ANCHOR_*` 并在 `NODE_ENV=production`/`AUDIT_PRODUCTION_STRICT=1` 下启动（否则缺项拒绝启动）；锚定密钥托管与监控仍需部署落地。`ChainConnection` 链上广播已接审计，但 `mcp-server` 无 revoke/freeze MCP 工具入口。
+- 审计多实例文件锁依赖共享文件系统；本地 checkpoint 无法防目录级同时删除；链上锚定服务默认关闭，生产需按 preflight 配置 `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1` + `AUDIT_ANCHOR_*` 并在 `NODE_ENV=production`/`AUDIT_PRODUCTION_STRICT=1` 下启动（否则缺项拒绝启动）；锚定密钥托管与监控仍需部署落地。~~`mcp-server` 无 revoke/freeze MCP 工具入口~~ → 任务 6 已新增 `smart_account_revoke_session`/`smart_account_freeze`/`smart_account_unfreeze`（角色签名校验 + 广播前审计 fail-closed）；残余：MCP server 仍是受信运维通道，未加独立调用方认证/二次审批，`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口。
 - P2 文档治理本轮已完成主体：统一五级状态口径（`SECURITY_INVARIANTS.md` 增加旧三级→五级映射）；更新 `README.md`/`STATUS.md` 的模块状态、源码/测试映射与残余风险链接；`SECURITY_AUDIT.md` 标记为旧 NexusGenesis L1 历史归档；`SECURITY.md` 增加历史归档范围提示并移除/标注旧 L1 `✅ Production`、旧赏金与审计时间表等过时承诺；`SECURITY_GAP_ANALYSIS.md` 记录 GAP-001/003/004 未闭环项与 P1-5 补充。仍有可选后续项：将 `SECURITY_INVARIANTS.md` 正文旧三级标签逐条替换为五级标签。
 
 ### Q5：距离受控测试网 / 封闭试运行 / 生产分别缺什么？
@@ -119,7 +119,7 @@
 
 ## 7. 建议后续顺序
 
-1. ~~CI 固定 Foundry/solc 重建 artifact 并执行全量回归~~ → 已完成本地验证（Node 835/835，Solidity 108/108）；下一步是把固定版本写入 CI 配置。
+1. ~~CI 固定 Foundry/solc 重建 artifact 并执行全量回归~~ → 已完成本地验证（Node 842/842，Solidity 108/108，Rust 23/23）；下一步是把固定版本写入 CI 配置。
 2. 按 `SECURITY_RESIDUAL_RISKS.md` 处理剩余阻断项：KMS/HSM、跨主机共享账本适配器、审计锚定部署/密钥托管与监控；`ChainConnection` 审计接线、生产审计 preflight 与方案 B 链下 PQC 根记录/独立注册表已完成。
 3. ~~Solana 链上 Program/PDA 硬约束~~ → 任务 5 已实现 `contracts/solana/aegis-guard` 源码与 23 个 Rust 单元测试；仍需 SBF 构建、`solana-program-test`/validator 端到端测试、部署与评审；`SmartAccount` 强制根记录绑定或链上 ML-DSA 验签（需协议变更确认）；受信 `registryKey` 去信任化；跨主机预算账本适配与 KMS/HSM。
 3. P2 文档治理主体已完成（见第 5 节 Q4）；剩余可选后续：把 `SECURITY_INVARIANTS.md` 正文旧三级标签逐条改写为五级标签，并在发布流程中持续校验文档状态口径。

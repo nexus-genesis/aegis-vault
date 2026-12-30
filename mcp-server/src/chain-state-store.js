@@ -276,6 +276,10 @@ export function serializeEntry(entry) {
         allowedMethods: s.whitelist?.allowedMethods ?? [],
         allowedRecipients: s.whitelist?.allowedRecipients ?? [],
       },
+      revoked: Boolean(s.revoked),
+      revokedAt: s.revokedAt ?? null,
+      revokedBy: s.revokedBy ?? null,
+      revokeTxHash: s.revokeTxHash ?? null,
     })),
   };
 }

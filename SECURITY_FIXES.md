@@ -1,7 +1,7 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~4 补充）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~6 补充）
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（本地提交；任务 3 及之前提交已推送至 `origin/security/p0-remediation`，任务 4 为本地提交）
+> 分支：`security/p0-remediation`（本地提交；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 未修改）
 > 约束：只做安全修复、不扩展功能；修改前先复现/先失败；未删除或篡改原有失败测试；未执行真实链上支付/部署/生产配置变更；未提交 `main`。
 
@@ -19,6 +19,7 @@
 | `e59ad83` | 任务 2：SQLite 多实例共享预算账本 `createSqliteSpendLedger`（同机多进程 WAL + `BEGIN IMMEDIATE`） |
 | `ec709cf` | 任务 3：`ChainConnection` 特权操作广播前审计（fail-closed）+ 生产审计配置 preflight |
 | `c0c03fe` | 任务 4：PQC 根身份方案 B（链下 ML-DSA 记录 + 独立 `RootIdentityRegistry`） |
+| `51d5a51` | 任务 5：Solana `aegis-guard` Program/PDA 源码 + 23 个 Rust 单元测试（未部署/未 runtime E2E） |
 
 ## 1. 修复总表
 
@@ -31,7 +32,7 @@
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
-| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
+| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
 
 ## 2. 逐项修改前后
 
@@ -96,6 +97,21 @@
   - **诚实边界**：仅 Rust 纯逻辑单元测试通过 + Program 编译通过；**未**用 `cargo-build-sbf` 构建 `.so`，**未**运行 `solana-program-test`/validator 端到端 CPI 测试，**未**部署；`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`（新增 `programSource`/`programDeployed:false` 字段），P1-4 仍保持打开。
 - **测试**：`contracts/solana/aegis-guard` `cargo test` **23/23 pass**（19 policy + 3 instruction + `test_id`；使用 MSYS2 MinGW gcc + Rust GNU 工具链本地执行，工具链未提交）；Node/Solidity 回归不变（Node 835/835、Solidity 108/108）。
 
+#### 任务 6 补充：MCP 刹车工具入口（revoke / freeze / unfreeze；闭合 P1-5 工具缺口）
+
+- **修改前**：`mcp-server` 虽已有 `ChainConnection` 广播前审计与 `smart_account_setup/execute/preview`，但未暴露 revoke/freeze 工具；运维只能通过 SDK/脚本直接调用连接，MCP 操作面不完整且无法统一审计。
+- **修改后**（`mcp-server/src/server.js`、`mcp-server/src/chain-state-store.js`）：
+  - 抽出 `selectSmartAccountEntry({ accountId })`（不要求本地缓存存在目标 session），供账户级刹车工具使用。
+  - 新增 `resolvePrivilegedSigner(env, entry, role, keyParam)`：非 local profile 拒绝工具参数传私钥（T3.3 key isolation），只使用 `CHAIN_OWNER_PK` / `CHAIN_EMERGENCY_PK`；local profile 可传私钥（缺省用 env 默认 key）；无论 profile，签名地址必须等于该账户登记的 owner/emergency 地址，否则 `SIGNER_ROLE_MISMATCH` fail-closed 拒绝广播。
+  - 新增工具与处理器：
+    - `smart_account_revoke_session`：`sessionId`（32 字节 hex 必填）、`actor: 'owner'|'emergency'`（默认 owner，合约两者均允许）；调 `entry.conn.revokeSession`；成功后缓存 session `revoked/revokedAt/revokedBy/revokeTxHash` 并更新状态存储。
+    - `smart_account_freeze`：仅 emergency 签名；调 `entry.conn.freeze`；成功后读回链上 `frozen()`。
+    - `smart_account_unfreeze`：仅 owner 签名；调 `entry.conn.unfreeze`；若冷却期未到返回链上 `CooldownActive`。
+  - 三个工具在广播前调用 `assertAuditWritable()`（fail-closed，返回 `AUDIT_WRITE_FAILED`/`AUDIT_FILE_REQUIRED`），广播前审计仍由注入了 `recordAudit` 的 `ChainConnection` fail-closed 执行；完成/失败均记录带 `txHash`/`eventType`/`authorizationId` 的审计事件。
+  - `serializeEntry` 持久化 session 的 `revoked/revokedAt/revokedBy/revokeTxHash` 字段（缺省 false/null，兼容旧状态）。
+  - **信任边界**：MCP server 仍是受信运维通道（能调用工具的客户端即可触发服务端持有的 owner/emergency 签名）；未新增独立调用方认证/二次审批，属于后续生产化改进项。
+- **测试**：新增 `mcp-server/test/mcp-smart-account-brakes.test.js` **7 个用例**：工具注册；错误角色 key 广播前拒绝（链上未 frozen）；emergency freeze 成功 + 链上 `frozen=true` + 审计完成事件 + owner 立即 unfreeze 返回 `CooldownActive` + 错角色 owner key 拒绝；owner revoke 链上 `sessions[sessionId].revoked=true` + 完成审计；emergency revoke 成功；审计不可用（`AUDIT_REQUIRE_DURABLE=1` 无 `AUDIT_LOG_FILE`）时广播前拒绝且未 frozen；`serializeEntry` 持久化 revoked 元数据。`mcp-server` 全量 **289/289 pass**，根 Node 全量 **842/842 pass**（任务 6 后实测）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -136,9 +152,9 @@
 
 ## 3. 约束与回滚说明
 
-- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3 及之前提交已推送至 `origin/security/p0-remediation`，任务 4 为本地提交（未推送）。
+- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交（未推送）。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 5 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 6 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

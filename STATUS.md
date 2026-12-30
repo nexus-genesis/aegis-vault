@@ -1,6 +1,6 @@
 # Status — Aegis Vault
 
-> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`；任务 3 及之前已推送 `origin/security/p0-remediation`，任务 4 为本地提交）
+> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`；任务 3~5 已推送 `origin/security/p0-remediation`，任务 6 为本地提交）
 > 前身为 `nexusgenesis-agent-keys`；旧 NexusGenesis L1 已归档，不属于本仓库。
 
 ## 状态口径（五级）
@@ -9,7 +9,7 @@
 
 - 本仓库当前最高只达到 **TESTED（Node 本地 + Solidity 本地）**；**尚未**达到 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
 - Solidity 已用 pinned solc 0.8.24 编译、Foundry v1.11.0 执行 **108/108 测试通过**（含 P1-3 白名单专项 3 个、任务 4 根身份注册表 11 个）；工具链未全局安装/未提交，CI 需固定版本。
-- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **835/835 pass**。
+- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **842/842 pass**。
 
 ## 模块状态
 
@@ -24,7 +24,7 @@
 | AP2 证据绑定（P0-1） | `packages/guardrail-ap2` | `src/index.js` | 23 / 23 | **TESTED** |
 | Spend Mandate | `packages/guardrail-mandate` | `src/index.js` | 28 / 28 | **TESTED** |
 | ERC-8004 / 支付扫描 | `packages/registry-8004`、`agent-payment-scan` | `src/*` | 15 / 15、6 / 6 | **TESTED** |
-| MCP 服务 / 审计完整性（P1-5） | `mcp-server`（`aegis-agent-mcp`） | `src/server.js`、`src/audit-log.js`、`src/audit-anchor.js`、`src/audit-collector.js` | `test/*.test.js`（282 / 282；审计/轮转子集 73 / 73） | **TESTED**（生产启动 preflight 已强制审计配置；锚定服务生产部署/密钥托管仍需配置） |
+| MCP 服务 / 审计完整性（P1-5） | `mcp-server`（`aegis-agent-mcp`） | `src/server.js`、`src/audit-log.js`、`src/audit-anchor.js`、`src/audit-collector.js`、`src/chain-state-store.js` | `test/*.test.js`（289 / 289；审计/轮转+刹车工具 85 / 85） | **TESTED**（生产启动 preflight 已强制审计配置；任务 6 新增 revoke/freeze/unfreeze MCP 工具，角色签名校验 + 广播前审计 fail-closed；锚定服务生产部署/密钥托管仍需配置；MCP 调用方尚无独立认证/二次审批） |
 
 ## 安全整改状态
 
@@ -35,7 +35,7 @@
   - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
   - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
   - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
-- 全量回归：Node **835 / 835 pass**；Solidity **108 / 108 pass**；Rust Solana `aegis-guard` **23 / 23 pass**（仅纯逻辑，用临时 MSYS2 MinGW + Rust GNU 工具链；未 runtime E2E）；`test:guardrail-examples` 6/6 pass。
+- 全量回归：Node **842 / 842 pass**；Solidity **108 / 108 pass**；Rust Solana `aegis-guard` **23 / 23 pass**（仅纯逻辑，用临时 MSYS2 MinGW + Rust GNU 工具链；未 runtime E2E）；`test:guardrail-examples` 6/6 pass。
 
 ## Known open gaps
 
@@ -45,5 +45,5 @@
 - PQC 根身份方案 B（链下 ML-DSA 记录签名/验签 + 独立 `RootIdentityRegistry` 注册/轮换/撤销）已实现并测试；但链上不验证 ML-DSA（受信 `registryKey` 清单）、不证明 ETH 地址由公钥确定性派生、`SmartAccount` 未强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上 PQC 验签仍未实现（见 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` §5.3）。
 - ~~Solidity 白名单改动未编译验证；94 个合约测试未执行~~ → 已解决（108/108 pass，含 P1-3 专项 3 与根身份注册表 11）。
 - Solana Program/PDA 源码与 Rust 单元测试已完成（任务 5），但未构建 SBF、未在 Solana runtime/validator 端到端验证、未部署（占位 Program ID）；`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`，Solana 当前仍按链下软约束对待。
-- 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；ChainConnection 链上特权操作审计与生产审计配置 preflight 已完成；跨主机共享预算存储（Redis/DB）、多实例审计集中存储、生产锚定部署/密钥托管与 `mcp-server` revoke/freeze MCP 工具入口未完成。
+- 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；ChainConnection 链上特权操作审计与生产审计配置 preflight 已完成；任务 6 已补 `mcp-server` revoke/freeze/unfreeze 工具入口；仍缺 MCP 调用方独立认证/二次审批与 pause/resume/emergencyReduceLimit 工具；跨主机共享预算存储（Redis/DB）、多实例审计集中存储、生产锚定部署/密钥托管未完成。
 - 外部独立安全评审（Phase 2 audit）尚未完成报告；不得将当前状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

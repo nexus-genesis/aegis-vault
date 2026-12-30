@@ -275,7 +275,7 @@ function sameSessionConfig(existing, next) {
     && equalStringArray(existing.whitelist?.allowedRecipients, next.whitelist?.allowedRecipients);
 }
 
-function selectSmartAccount({ accountId, sessionId } = {}) {
+function selectSmartAccountEntry({ accountId } = {}) {
   if (smartAccounts.size === 0) {
     const err = new Error('No Smart Account in this session. Call smart_account_setup first.');
     err.code = 'NO_SMART_ACCOUNT';
@@ -299,6 +299,11 @@ function selectSmartAccount({ accountId, sessionId } = {}) {
     err.code = 'SMART_ACCOUNT_AMBIGUOUS';
     throw err;
   }
+  return entry;
+}
+
+function selectSmartAccount({ accountId, sessionId } = {}) {
+  const entry = selectSmartAccountEntry({ accountId });
 
   const resolvedSessionId = sessionId || (entry.accountId === smartAccountContext?.accountId ? smartAccountContext?.sessionId : null) || entry.currentSessionId;
   if (!resolvedSessionId) {
@@ -550,6 +555,58 @@ async function restoreSmartAccounts({ provider, abi, cfg }) {
 function persistSmartAccountState() {
   if (!getChainStateFile()) return;
   for (const entry of smartAccounts.values()) persistAccountRow(entry);
+}
+
+/**
+ * P1-5 任务 6：解析 owner/emergency 特权签名钱包（仅服务端持有）。
+ * - local 配置面允许工具参数传私钥（开发便利，与 smart_account_setup 一致），
+ *   缺省回退到 env 的 anvil 默认 key；
+ * - 非 local 配置面拒绝工具参数传私钥（T3.3 key isolation），只使用 env key；
+ * - 无论哪个配置面，签名者地址必须等于该 Smart Account 已登记的角色地址，
+ *   否则 fail-closed 拒绝广播（防止用错角色/错账号密钥）。
+ */
+async function resolvePrivilegedSigner(env, entry, role, keyParam) {
+  const expected = (role === 'owner' ? entry.owner : entry.emergencyKey)?.toLowerCase();
+  let wallet;
+  if (env.profile === 'local') {
+    if (keyParam) {
+      const { ethers } = await import('ethers');
+      try {
+        wallet = new ethers.Wallet(keyParam);
+      } catch {
+        const err = new Error(`${role === 'owner' ? 'owner' : 'emergencyKey'} must be a private key (0x + 64 hex) when provided (CHAIN_PROFILE=local)`);
+        err.code = 'SIGNER_KEY_INVALID';
+        throw err;
+      }
+    } else {
+      wallet = role === 'owner' ? env.owner : env.emergency;
+    }
+  } else {
+    if (keyParam) {
+      const err = new Error(
+        `CHAIN_PROFILE=${env.profile}: passing ${role === 'owner' ? 'owner' : 'emergencyKey'} via tool params is rejected (T3.3 key isolation). ` +
+        'Configure CHAIN_OWNER_PK / CHAIN_EMERGENCY_PK env instead — private keys must not transit the MCP tool interface.',
+      );
+      err.code = 'SIGNER_KEY_PARAM_FORBIDDEN';
+      throw err;
+    }
+    wallet = role === 'owner' ? env.owner : env.emergency;
+  }
+  if (!expected || wallet.address.toLowerCase() !== expected) {
+    const err = new Error(
+      `${role} signer ${wallet.address} does not match the ${role} address registered for this Smart Account (${expected ?? 'unknown'}). Refusing to broadcast.`,
+    );
+    err.code = 'SIGNER_ROLE_MISMATCH';
+    throw err;
+  }
+  return wallet.connect(env.provider);
+}
+
+function toolFailure(message, extra = {}) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify({ success: false, error: message, ...extra }, null, 2) }],
+    isError: true,
+  };
 }
 
 /**
@@ -1382,6 +1439,197 @@ async function handleSmartAccountEstimateLoss(args) {
   }, null, 2) }] };
 }
 
+// ─── P1-5 任务 6：owner/emergency 刹车工具入口（revoke / freeze / unfreeze） ───
+
+/**
+ * 撤销一个会话（链上不可逆）。合约允许 owner 或 emergency 执行（INV-006 刹车）。
+ * 特权签名只在服务端持有：非 local profile 拒绝工具参数传私钥（T3.3 key
+ * isolation）；local profile 允许开发态传 anvil 私钥，但地址必须匹配该账户
+ * 登记的角色地址。广播前由 ChainConnection 审计 sink fail-closed 拦截。
+ */
+async function handleSmartAccountRevokeSession(args) {
+  const { accountId, sessionId } = args || {};
+  if (!sessionId || !/^(0x)?[0-9a-fA-F]{64}$/.test(String(sessionId))) {
+    return toolFailure('sessionId must be 32-byte hex (0x + 64 hex)');
+  }
+  const actor = args?.actor ?? 'owner';
+  if (actor !== 'owner' && actor !== 'emergency') {
+    return toolFailure("actor must be 'owner' or 'emergency'");
+  }
+
+  let env;
+  try {
+    env = await resolveChainEnv();
+  } catch (err) {
+    return toolFailure(err.message);
+  }
+  let entry;
+  try {
+    entry = selectSmartAccountEntry({ accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let signer;
+  try {
+    signer = await resolvePrivilegedSigner(env, entry, actor, actor === 'owner' ? args?.owner : args?.emergencyKey);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return toolFailure(err.code || 'AUDIT_WRITE_FAILED', { reason: err.message });
+  }
+
+  const targetSession = entry.sessions?.get(sessionId) || null;
+  const res = await entry.conn.revokeSession({ sessionId, signer });
+  if (!res.ok) {
+    const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+    recordAudit({
+      tool: 'smart_account_revoke_session', ok: false, accountId: entry.accountId, sessionId,
+      actor, errorName: res.errorName ?? null, error, reason: res.reason ?? null,
+      broadcaster: signer.address, txHash: res.txHash ?? null,
+      eventType: 'session.revoke', agentId: targetSession?.agentId ?? null,
+      authorizationId: sessionId, txId: res.txHash ?? null,
+    });
+    return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+  }
+
+  if (targetSession) {
+    targetSession.revoked = true;
+    targetSession.revokedAt = Date.now();
+    targetSession.revokedBy = signer.address;
+    targetSession.revokeTxHash = res.txHash;
+  }
+  recordBroadcast(entry, res.txHash);
+  persistSmartAccountState();
+  recordAudit({
+    tool: 'smart_account_revoke_session', ok: true, accountId: entry.accountId, sessionId,
+    actor, broadcaster: signer.address, txHash: res.txHash,
+    eventType: 'session.revoke', agentId: targetSession?.agentId ?? null,
+    authorizationId: sessionId, txId: res.txHash ?? null,
+  });
+  logStructured('smart_account_revoke_session', { ok: true, accountId: entry.accountId, sessionId, actor, txHash: res.txHash, broadcaster: signer.address });
+  return {
+    content: [{ type: 'text', text: JSON.stringify({
+      success: true, onChain: true, accountId: entry.accountId, sessionId,
+      actor, revokedBy: signer.address, txHash: res.txHash,
+    }, null, 2) }],
+  };
+}
+
+/** 紧急冻结整个账户（合约仅 emergency 可调用；INV-006 刹车）。 */
+async function handleSmartAccountFreeze(args) {
+  let env;
+  try {
+    env = await resolveChainEnv();
+  } catch (err) {
+    return toolFailure(err.message);
+  }
+  let entry;
+  try {
+    entry = selectSmartAccountEntry({ accountId: args?.accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let signer;
+  try {
+    signer = await resolvePrivilegedSigner(env, entry, 'emergency', args?.emergencyKey);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return toolFailure(err.code || 'AUDIT_WRITE_FAILED', { reason: err.message });
+  }
+
+  const res = await entry.conn.freeze({ signer });
+  if (!res.ok) {
+    const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+    recordAudit({
+      tool: 'smart_account_freeze', ok: false, accountId: entry.accountId,
+      errorName: res.errorName ?? null, error, reason: res.reason ?? null,
+      broadcaster: signer.address, txHash: res.txHash ?? null,
+      eventType: 'account.freeze', txId: res.txHash ?? null,
+    });
+    return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+  }
+
+  let accountFrozen = null;
+  try { accountFrozen = await entry.conn.frozen(); } catch { /* read-back is non-fatal */ }
+  recordBroadcast(entry, res.txHash);
+  persistSmartAccountState();
+  recordAudit({
+    tool: 'smart_account_freeze', ok: true, accountId: entry.accountId,
+    broadcaster: signer.address, txHash: res.txHash, frozen: accountFrozen,
+    eventType: 'account.freeze', txId: res.txHash ?? null,
+  });
+  logStructured('smart_account_freeze', { ok: true, accountId: entry.accountId, txHash: res.txHash, broadcaster: signer.address });
+  return {
+    content: [{ type: 'text', text: JSON.stringify({
+      success: true, onChain: true, accountId: entry.accountId,
+      frozen: accountFrozen, broadcaster: signer.address, txHash: res.txHash,
+    }, null, 2) }],
+  };
+}
+
+/** 解除冻结（合约仅 owner 且需经过 RECOVERY_COOLDOWN；INV-006）。 */
+async function handleSmartAccountUnfreeze(args) {
+  let env;
+  try {
+    env = await resolveChainEnv();
+  } catch (err) {
+    return toolFailure(err.message);
+  }
+  let entry;
+  try {
+    entry = selectSmartAccountEntry({ accountId: args?.accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let signer;
+  try {
+    signer = await resolvePrivilegedSigner(env, entry, 'owner', args?.owner);
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  try {
+    assertAuditWritable();
+  } catch (err) {
+    return toolFailure(err.code || 'AUDIT_WRITE_FAILED', { reason: err.message });
+  }
+
+  const res = await entry.conn.unfreeze({ signer });
+  if (!res.ok) {
+    const { error } = normalizeChainError(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+    recordAudit({
+      tool: 'smart_account_unfreeze', ok: false, accountId: entry.accountId,
+      errorName: res.errorName ?? null, error, reason: res.reason ?? null,
+      broadcaster: signer.address, txHash: res.txHash ?? null,
+      eventType: 'account.unfreeze', txId: res.txHash ?? null,
+    });
+    return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
+  }
+
+  let accountFrozen = null;
+  try { accountFrozen = await entry.conn.frozen(); } catch { /* read-back is non-fatal */ }
+  recordBroadcast(entry, res.txHash);
+  persistSmartAccountState();
+  recordAudit({
+    tool: 'smart_account_unfreeze', ok: true, accountId: entry.accountId,
+    broadcaster: signer.address, txHash: res.txHash, frozen: accountFrozen,
+    eventType: 'account.unfreeze', txId: res.txHash ?? null,
+  });
+  logStructured('smart_account_unfreeze', { ok: true, accountId: entry.accountId, txHash: res.txHash, broadcaster: signer.address });
+  return {
+    content: [{ type: 'text', text: JSON.stringify({
+      success: true, onChain: true, accountId: entry.accountId,
+      frozen: accountFrozen, broadcaster: signer.address, txHash: res.txHash,
+    }, null, 2) }],
+  };
+}
+
 /** Query the audit trail (Sprint 2.7 T1): recent Smart Account operation facts. */
 async function handleSmartAccountAudit(args) {
   const { accountId, limit } = args || {};
@@ -1880,6 +2128,45 @@ const TOOLS = [
     },
   },
 
+  // Smart Account — 刹车工具入口 (P1-5 任务 6: revoke / freeze / unfreeze)
+  {
+    name: 'smart_account_revoke_session',
+    description: 'Revoke a session on-chain (irreversible brake; INV-006). The owner or emergency role signs server-side: non-local profiles require CHAIN_OWNER_PK / CHAIN_EMERGENCY_PK and reject private-key tool params (T3.3 key isolation); CHAIN_PROFILE=local may pass owner/emergencyKey. Writes audit fail-closed before broadcast and records a completion audit entry with txHash.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
+        sessionId: { type: 'string', description: '32-byte session ID to revoke (0x + 64 hex)' },
+        actor: { type: 'string', enum: ['owner', 'emergency'], description: "Signer role: 'owner' (default) or 'emergency' — both are allowed by the contract" },
+        owner: { type: 'string', description: 'Owner private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+        emergencyKey: { type: 'string', description: 'Emergency private key for CHAIN_PROFILE=local only (used when actor=emergency; rejected in non-local profiles)' },
+      },
+      required: ['sessionId'],
+    },
+  },
+  {
+    name: 'smart_account_freeze',
+    description: 'Emergency brake: freeze the entire Smart Account on-chain (contract onlyEmergency, INV-006). The emergency role signs server-side (CHAIN_EMERGENCY_PK in non-local profiles; CHAIN_PROFILE=local may pass emergencyKey). Audited fail-closed before broadcast; unfreeze is owner-only after RECOVERY_COOLDOWN.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
+        emergencyKey: { type: 'string', description: 'Emergency private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+      },
+    },
+  },
+  {
+    name: 'smart_account_unfreeze',
+    description: 'Lift an account freeze on-chain (owner only; the contract enforces RECOVERY_COOLDOWN = 1 hour and reverts CooldownActive until then). The owner role signs server-side (CHAIN_OWNER_PK in non-local profiles; CHAIN_PROFILE=local may pass owner). Audited fail-closed before broadcast.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
+        owner: { type: 'string', description: 'Owner private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+      },
+    },
+  },
+
   // Smart Account — 运营面 (Sprint 2.7 可审计/可观测/生命周期)
   {
     name: 'smart_account_audit',
@@ -2111,6 +2398,12 @@ export function createServer() {
           return handleSmartAccountExecute(args);
         case 'smart_account_estimate_loss':
           return handleSmartAccountEstimateLoss(args);
+        case 'smart_account_revoke_session':
+          return handleSmartAccountRevokeSession(args);
+        case 'smart_account_freeze':
+          return handleSmartAccountFreeze(args);
+        case 'smart_account_unfreeze':
+          return handleSmartAccountUnfreeze(args);
         case 'smart_account_audit':
           return handleSmartAccountAudit(args);
         case 'smart_account_metrics':

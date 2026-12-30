@@ -213,7 +213,7 @@
   - **任务 4（方案 B 落地）**：新增独立合约与链下记录模块，**不修改 `SmartAccount` ABI/存储/验签与 `registerSession` 语义**。
     - `contracts/solidity/src/RootIdentityRegistry.sol`：`registryKey`（部署者）唯一可写；`registerRootIdentity` / `rotateRootIdentity`（旧 `supersededBy=new`、新 `supersedes=old`）/ `revokeRootIdentity`；`isRootActive`（存在、未撤销、未轮换、`block.timestamp ∈ [issuedAt, expiresAt]`）；`getRoot`；事件 `RootRegistered/RootRotated/RootRevoked`；错误 `NotRegistryKey/InvalidRootRecord/RootAlreadyExists/RootNotFound/RootNotActive`。链上只存 `recordHash` 承诺与状态字段，**不验证 ML-DSA 签名**。
     - `packages/chain-eth/src/root-identity.js`：`computeRootId`（`keccak256("aegis-root-identity|scheme|schemeVersion|" || pqcPublicKey)`）、`canonicalRootIdentityPayload`（键排序显式字段白名单）、`hashRootIdentityRecord`、`createRootIdentityRecord`（`deriveEthWalletFromPQC` + ML-DSA `signSync`）、`verifyRootIdentityRecord`（异步验签 + scheme/`derivationVersion` fail-closed + rootId 一致 + 时间窗）、`verifyRootIdentityForAddress`（比对会话 `agentEvmAddress`）、`rootIdentityToRegistryArgs`。导出到 `index.js` 与 `./root-identity` 子路径。
-    - **诚实边界**：现有 ETH 派生以 PQC 私钥哈希为种子，公钥无法反推地址，因此记录是“PQC 根私钥持有者签名的地址声明”，不是公钥确定性派生证明；链上 registry 是受信 `registryKey` 管理员清单，不是 trustless PQC 验签；`SmartAccount` 不自动强制 session 地址等于记录地址；`revokeRootIdentity` 不替代 `revokeSession`（旧会话仍需撤销）；Solana 地址仅记录为字段，仍无链上 Program/PDA 约束。
+    - **诚实边界**：现有 ETH 派生以 PQC 私钥哈希为种子，公钥无法反推地址，因此记录是“PQC 根私钥持有者签名的地址声明”，不是公钥确定性派生证明；链上 registry 是受信 `registryKey` 管理员清单，不是 trustless PQC 验签；`SmartAccount` 不自动强制 session 地址等于记录地址；`revokeRootIdentity` 不替代 `revokeSession`（旧会话仍需撤销）；Solana 地址仅记录为字段；任务 5 已新增 `aegis-guard` Program/PDA 源码但未部署/未 runtime E2E，Solana 当前仍按链下软约束对待。
     - **测试**：`contracts/solidity/test/RootIdentityRegistry.t.sol` 11 个（权限、参数校验、注册/读取、重复拒绝、轮换标记旧 superseded、非法轮换、撤销与重复撤销、已撤销不可轮换、时间窗、未知根）；`packages/chain-eth/test/security-root-identity.test.js` 5 个（生成/验证/派生地址一致；篡改 `ethAddress`/`expiresAt`/`derivationVersion`/`rootSignature`/`pqcPublicKey` 被检测；过期/未生效与 `checkTime:false`；`supersedes` 纳入签名/`recordHash`；registry 参数与零值 `solAddress` 确定性）。Solidity 108/108、chain-eth 108/108、root Node 835/835 通过。
 
 - **建议方案**
@@ -360,7 +360,8 @@
     - 失败策略：导出 `AUDIT_FAILURE_POLICY`、`isCriticalAuditEvent()`、`assertAuditWritable()`；关键操作在副作用前可预检，审计不可用即停止；`AUDIT_REQUIRE_DURABLE=1` 时未配置 `AUDIT_LOG_FILE` 也拒绝关键操作。
   - `audit-anchor.js`：`verifyAuditAgainstAnchors({..., strictTail })` 新增严格模式，把 `entryCount > trail.count` 判为尾部截断告警；默认 `false` 保持合法轮转 `dropped` 语义。
   - `server.js`：
-    - `smart_account_setup` 部署/注册会话前、`smart_account_execute` 广播前调用 `assertAuditWritable()`（fail-closed，返回 `AUDIT_WRITE_FAILED`/`AUDIT_FILE_REQUIRED`）。
+    - `smart_account_setup` 部署/注册会话前、`smart_account_execute` 广播前调用 `assertAuditWritable()`（fail-closed，返回 `AUDIT_WRITE_FAILED`/`AUDIT_FILE_REQUIRED`）；任务 6 的 `smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze` 广播前同样调用。
+    - 任务 6 新增刹车工具：`smart_account_revoke_session`（owner 或 emergency）、`smart_account_freeze`（仅 emergency）、`smart_account_unfreeze`（仅 owner，冷却期返回 `CooldownActive`）。非 local profile 拒绝工具参数私钥（T3.3），签名地址必须匹配账户登记角色地址，否则 `SIGNER_ROLE_MISMATCH` 广播前拒绝；完成/失败均记审计事件（`session.revoke` / `account.freeze` / `account.unfreeze`，含 `txId`/`authorizationId`）；`serializeEntry` 持久化 `revoked/revokedAt/revokedBy/revokeTxHash`。
     - 全部 `recordAudit` 调用补齐 `eventType`（`authorization.register` / `transaction.preview` / `transaction.execute` / `query.exposure` / `policy.change`）、`agentId`、`authorizationId`（sessionId）、`txId`（交易哈希或 null）。
   - `packages/chain-eth/src/smart-account.js`：
     - `createSmartAccount({..., audit})` / `SmartAccount` 新增可选审计钩子；`registerSession`、`revokeSession`、`pause`、`resume`、`freeze`、`unfreeze`、`emergencyReduceLimit` 在状态变更**前**调用审计（回调抛错 → 操作不生效，fail-closed），事件带 `agentId/authorizationId/txId/eventType/actor`。
@@ -375,16 +376,18 @@
   - `mcp-server/test/audit-integrity-p1-5.test.js`（14 个攻击/验收用例）：字段/链、重复事件（含重启跨磁盘查重）、写失败不推进链与预检、修改、删中间、删尾部（legacy 兼容 + checkpoint 检测）、插入、重排、重算整链但 seq 乱序 / eventId 重复、两进程并发写 24 条一致、跨进程并发重复 eventId 只落一条、外部锚定 strictTail 截断、灾难恢复备份→损坏→恢复、轮转跨卷完整性。
   - 既有审计回归：`audit-hashchain.test.js`（11）、`audit-collector.test.js`（16）、`audit-anchor.test.js`（21）、`metrics-sprint7.test.js` 轮转用例；四个审计文件合计 **62 tests / 62 pass**（含新增 14），加轮转集成共 **73/73 pass**。
   - `packages/chain-eth/test/security-audit-hook.test.js`（2 个用例）：授权/撤销/冻结/暂停事件字段完整；审计回调失败时撤销/冻结/暂停不生效。
+  - 任务 6 `mcp-server/test/mcp-smart-account-brakes.test.js`（7 个用例）：工具注册；错误角色 key 广播前拒绝；freeze 成功 + 链上 frozen=true + 审计完成事件 + owner 立即 unfreeze 返回 `CooldownActive` + 错角色 owner key 拒绝；owner revoke 链上 revoked=true + 审计；emergency revoke 成功；审计不可用时广播前拒绝；`serializeEntry` 持久化 revoked 元数据。
 
 - **测试结果**
-  - `mcp-server` 审计/轮转相关：**73 tests，73 pass，0 fail**。
+  - `mcp-server` 审计/轮转 + 刹车工具相关：**85 tests，85 pass，0 fail**（原 78 + 任务 6 7）。
   - `packages/chain-eth`：**108 tests，108 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5；重建 artifact 后基线失败消除）；Solidity 全量 **108/108 pass**（含任务 4 `RootIdentityRegistryTest` 11）。
-  - `mcp-server` 全量：**282 tests，282 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5）。
+  - `mcp-server` 全量：**289 tests，289 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7）；root Node 全量 **842/842 pass**。
 
 - **残余风险**
   - 多实例锁依赖共享文件系统原子 `mkdir`；不保证 NFS/对象存储等弱一致语义下的正确性，且串行写会限制吞吐；更适合作为单机/共享卷参考实现，生产建议改为集中式 append-only 存储（DB/Redis/日志服务）适配器。
   - 本地 `.checkpoint` 与审计文件同目录，拥有目录写权限的攻击者可同时删除/改写二者；真正防截断仍需外部锚定（`AuditAnchor.sol` 服务默认关闭需显式开启）或集中收集器持久化游标（`stale` 检测）。
   - `strictTail` 需由部署方在“关闭轮转/保留完整历史”时开启；默认开启会与 `AUDIT_LOG_MAX_BYTES` 轮转冲突。
   - `AUDIT_REQUIRE_DURABLE=1` 默认未开启；未设 `AUDIT_LOG_FILE` 时默认仍只写内存+stderr（向后兼容），生产必须显式配置。
-  - `mcp-server` 当前未暴露 revoke/freeze MCP 工具。**任务 3 补充**：`ChainConnection` 7 个链上特权操作（register/revoke/pause/resume/freeze/unfreeze/emergencyReduceLimit）已改为广播前写审计（sink 抛错/返回 ok:false 即拒绝广播，fail-closed），`server.js` 恢复的连接已注入 `recordAudit`；生产启动增加 `assertAuditProductionReady`（`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 缺项拒绝启动）。
+  - ~~`mcp-server` 当前未暴露 revoke/freeze MCP 工具~~ → **任务 6 已关闭**：新增 `smart_account_revoke_session`/`smart_account_freeze`/`smart_account_unfreeze`，复用已注入审计的 `ChainConnection` 并在广播前做 `assertAuditWritable()` + 角色签名校验。**任务 3 补充**：`ChainConnection` 7 个链上特权操作（register/revoke/pause/resume/freeze/unfreeze/emergencyReduceLimit）已改为广播前写审计（sink 抛错/返回 ok:false 即拒绝广播，fail-closed），`server.js` 恢复的连接已注入 `recordAudit`；生产启动增加 `assertAuditProductionReady`（`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 缺项拒绝启动）。
+  - 任务 6 残余：MCP server 仍是受信运维通道（任何能调用工具的客户端都能触发服务端持有 owner/emergency 签名，未加独立调用方认证/二次审批）；`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口；`AUDIT_CHECKPOINT_WRITE_FAILED` 语义不变。
   - `AUDIT_CHECKPOINT_WRITE_FAILED` 发生时事件已持久化（`persisted:true`），调用方会收到错误但文件已包含该记录；需按错误详情与重试幂等键处理。

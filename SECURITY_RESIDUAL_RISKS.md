@@ -1,7 +1,7 @@
 # SECURITY_RESIDUAL_RISKS — 安全整改残余风险与未解决项
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（任务 3 及之前已推送 `origin/security/p0-remediation`；任务 4 为本地提交）
+> 分支：`security/p0-remediation`（任务 3~5 已推送 `origin/security/p0-remediation`；任务 6 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 不修改）
 > 说明：本清单只记录**修复后仍存在**的风险、环境缺口与未实现能力，不把 `IMPLEMENTED/TESTED` 表述为 `PRODUCTION-READY`。
 
@@ -29,7 +29,7 @@
 | R-P1-5-CHECKPOINT | 本地 `.checkpoint` 与审计文件同目录 | 拥有目录写权限的攻击者可同时删除/篡改二者，从而规避本地截断检测 | 本地辅助检测 | 必须显式开启 `AuditAnchor.sol` 外部锚定，或集中收集器持久化游标（`stale` 检测）；`strictTail` 在关闭轮转/完整保留时启用 |
 | R-P1-5-ANCHOR | 链上锚定服务默认关闭；`anchoringKey` 托管需与 relayer 隔离 | 未开启则链上无锚；攻陷 server 可重写并再锚 | 代码已实现 gate/拒绝坏链/重启对齐，但未部署 | 生产开启 `AUDIT_ANCHOR_INTERVAL_MS` 与独立 `AUDIT_ANCHOR_CONTRACT`；审计锚定密钥单独托管/权限隔离；定期复核 `verifyAuditAgainstAnchors` |
 | R-P1-5-DURABLE | `AUDIT_REQUIRE_DURABLE=1` 默认关闭（非 production 兼容）；`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 时已强制审计配置完整 | 生产若绕过 NODE_ENV 且未设 strict，仍可能以非持久模式运行；运维仍需显式配置 | **生产 preflight 已实现 + TESTED**（`assertAuditProductionReady`，缺项拒绝启动）；默认仍为非生产宽容模式 | 生产部署强制 `NODE_ENV=production`（或 `AUDIT_PRODUCTION_STRICT=1`）+ `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1` + 锚定参数，并纳入发布 preflight/健康检查 |
-| R-P1-5-REVOKE | `mcp-server` 未暴露 revoke/freeze MCP 工具；`ChainConnection` 链上广播路径**已接审计 sink** | 链上 `ChainConnection` 特权操作广播前已 fail-closed 写审计；但 `mcp-server` 尚无 revoke/freeze MCP 工具入口，运维需通过 SDK/脚本调用连接 | **链上广播审计已实现 + TESTED**；MCP 工具入口未新增（不扩展功能边界） | 所有特权操作统一走已注入 audit 的 `ChainConnection`；若后续开放 MCP revoke/freeze 工具，必须复用同一审计包装 |
+| R-P1-5-REVOKE | 任务 6 已暴露 `smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze`（复用已注入审计的 `ChainConnection`，广播前 `assertAuditWritable` + 角色签名地址校验 + 完成/失败审计） | MCP server 仍是受信运维通道：任何能调用 MCP 工具的客户端都能触发服务端持有 owner/emergency 签名，未加独立调用方认证/二次审批；`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口 | **工具入口已实现 + TESTED**（`mcp-smart-account-brakes.test.js` 7） | 为 MCP 特权工具增加调用方认证/二次审批与速率限制；后续把 pause/resume/emergencyReduceLimit 也接入同一审计包装；保持非 local profile 拒绝工具参数私钥 |
 | R-P1-5-CPFAIL | `AUDIT_CHECKPOINT_WRITE_FAILED` 时事件已追加成功 | 调用方收到审计错误但事件已持久化，可能重试产生重复 | 错误详情带 `persisted:true`，可用显式 `eventId` 幂等 | 调用方使用稳定 `eventId` 并处理 `AUDIT_DUPLICATE_EVENT`；考虑将 checkpoint 与审计追加纳入同一原子事务/外部存储 |
 
 ## 3. 文档治理 / 流程缺口（P2）

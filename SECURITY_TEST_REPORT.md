@@ -13,9 +13,9 @@
 | `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
 | `aegis-chain-eth` | 92 | 16（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5） | 108 | 108 | 0 |
-| `mcp-server` 审计/轮转子集 | 48 | 19（P1-5 14 + 任务3 5） | 67 | 67 | 0 |
+| `mcp-server` 审计/轮转子集 | 48 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 74 | 74 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
-| `mcp-server` 全量 | 263 | 19（P1-5 14 + 任务3 5） | 282 | 282 | 0 |
+| `mcp-server` 全量 | 263 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 289 | 289 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
@@ -24,6 +24,7 @@
 - **任务 3（2026-12-30）**：`ChainConnection` 7 个特权操作广播前审计（fail-closed）+ 生产审计配置 preflight + 9 个测试；root Node 全量更新为 **830/830 pass**（chain-eth 103、mcp-server 282）。
 - **任务 4（2026-12-30）**：PQC 根身份方案 B——独立 `RootIdentityRegistry` 合约 11 个测试 + `root-identity.js` 链下记录/验签 5 个测试；Solidity 全量 **108/108 pass**，root Node 全量 **835/835 pass**（chain-eth 108、mcp-server 282）。
 - **任务 5（2026-12-30）**：Solana `aegis-guard` Program/PDA 源码 + Rust 单元测试 **23/23 pass**（19 policy + 3 instruction + `test_id`；`cargo test` 使用临时 MSYS2 MinGW + Rust GNU 工具链）；**未**构建 SBF、**未**运行 Solana runtime/validator 端到端测试、**未**部署；`CHAIN_SECURITY_MODEL` 仍为 `off-chain-soft`（新增 `programSource`/`programDeployed:false`），Node 回归仍 **835/835**（chain-sol 7/7）。
+- **任务 6（2026-12-30）**：MCP 刹车工具入口 `smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze`，owner/emergency 角色签名校验、审计广播前 fail-closed、`CooldownActive` 透传、会话 revoked 元数据持久化；新增 `mcp-smart-account-brakes.test.js` **7 个用例**；`mcp-server` 全量 **289/289 pass**，root Node 全量 **842/842 pass**。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -158,11 +159,11 @@ packages/guardrail-x402: tests 65, pass 65, fail 0
 packages/agent-keys: tests 176, pass 176, fail 0
 packages/chain-sol: tests 7, pass 7, fail 0
 packages/chain-eth: tests 108, pass 108, fail 0
-mcp-server audit/rotation subset: tests 78, pass 78, fail 0
-  （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + metrics-sprint7 11）
-mcp-server full: tests 282, pass 282, fail 0
+mcp-server audit/rotation subset + brakes: tests 85, pass 85, fail 0
+  （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + mcp-smart-account-brakes 7 + metrics-sprint7 11）
+mcp-server full: tests 289, pass 289, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 835, pass 835, fail 0
+root npm test 汇总: tests 842, pass 842, fail 0
 contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 108, pass 108, fail 0
   （AuditAnchor 7 + IntentVerifier 8 + RootIdentityRegistry 11 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 contracts/solana/aegis-guard (cargo test, GNU target + MSYS2 gcc): tests 23, pass 23, fail 0
