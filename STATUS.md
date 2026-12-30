@@ -20,7 +20,7 @@
 | Agent SDK | `packages/agent-sdk` | `src/*` | `test/*.test.js`（108 / 108） | **TESTED** |
 | EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`contracts/solidity/src/SmartAccount.sol` | `test/*.test.js`（99 / 99）；`forge test`（97 / 97） | JS + Solidity 均 **TESTED** |
 | Solana / 多链适配 | `packages/chain-sol`、`chain-adapters` | `src/sol.js`、`src/*` | 7 / 7、17 / 17 | **TESTED**（Solana 仅链下软约束，`CHAIN_SECURITY_MODEL` 已声明） |
-| x402 支付护栏（P0-2/P0-3/P1-3） | `packages/guardrail-x402` | `src/index.js` | `test/*.test.js`（60 / 60） | **TESTED**（文件账本为单写者参考实现） |
+| x402 支付护栏（P0-2/P0-3/P1-3） | `packages/guardrail-x402` | `src/index.js` | `test/*.test.js`（65 / 65） | **TESTED**（同机多进程可用 SQLite 共享账本；跨主机需 Redis/DB 适配器） |
 | AP2 证据绑定（P0-1） | `packages/guardrail-ap2` | `src/index.js` | 23 / 23 | **TESTED** |
 | Spend Mandate | `packages/guardrail-mandate` | `src/index.js` | 28 / 28 | **TESTED** |
 | ERC-8004 / 支付扫描 | `packages/registry-8004`、`agent-payment-scan` | `src/*` | 15 / 15、6 / 6 | **TESTED** |
@@ -35,7 +35,7 @@
   - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
   - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
   - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
-- 全量回归：Node **816 / 816 pass**；Solidity **97 / 97 pass**；`test:guardrail-examples` 6/6 pass。
+- 全量回归：Node **821 / 821 pass**；Solidity **97 / 97 pass**；`test:guardrail-examples` 6/6 pass。
 
 ## Known open gaps
 
@@ -45,5 +45,5 @@
 - PQC 根身份链上注册/轮换/撤销未实现（仅评估文档 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`）。
 - ~~Solidity 白名单改动未编译验证；94 个合约测试未执行~~ → 已解决（97/97 pass，含 P1-3 专项 3）。
 - Solana 无链上 Program/PDA 强制约束。
-- 多实例预算账本/审计集中存储适配、生产审计锚定与 `AUDIT_REQUIRE_DURABLE` 配置未完成。
+- 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；跨主机共享预算存储（Redis/DB）与多实例审计集中存储、生产审计锚定与 `AUDIT_REQUIRE_DURABLE` 配置未完成。
 - 外部独立安全评审（Phase 2 audit）尚未完成报告；不得将当前状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

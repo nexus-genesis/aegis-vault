@@ -22,6 +22,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { checkSpendAllowedTiered, TIER_MODES } from 'aegis-vault';
 
 export const GUARDRAIL_VERSION = 1;
@@ -389,6 +390,417 @@ export function createFileSpendLedger(filePath, { ttlMs = 300_000, now = Date.no
     fs.renameSync(tmp, filePath);
   };
   return createLedgerCore({ ttlMs, now, load, save });
+}
+
+/**
+ * P0-3 shared multi-instance ledger backed by SQLite (node:sqlite, Node >=22.5).
+ *
+ * Why: in-memory/file ledgers are per-process or single-writer. Multi-instance
+ * deployments need an atomic shared store so concurrent `reserve()` calls from
+ * different processes cannot both pass the same daily cap (double-spend).
+ *
+ * Each operation runs inside `BEGIN IMMEDIATE` (SQLite write lock acquired up
+ * front) with `busy_timeout`; read-modify-write for idempotency lookup, daily
+ * spend sums and reservation insertion is therefore serialized across processes
+ * sharing the database file. WAL + synchronous=NORMAL balance durability/perf.
+ *
+ * Interface: identical async contract to createInMemorySpendLedger /
+ * createFileSpendLedger (plus `close()` for tests/graceful shutdown).
+ * Fail-closed: if node:sqlite is unavailable or the database cannot be opened,
+ * constructing the ledger throws instead of silently degrading to local memory.
+ *
+ * @param {string} filePath SQLite file path (shared filesystem / same host)
+ * @param {object} [opts]
+ * @param {number} [opts.ttlMs=300000]
+ * @param {Function|number} [opts.now=Date.now]
+ * @param {number} [opts.busyTimeoutMs=5000]
+ */
+export function createSqliteSpendLedger(filePath, {
+  ttlMs = 300_000,
+  now = Date.now,
+  busyTimeoutMs = 5_000,
+} = {}) {
+  if (!filePath) throw new Error('createSqliteSpendLedger requires a file path (fail-closed)');
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = createRequire(import.meta.url)('node:sqlite'));
+  } catch {
+    throw new Error('sqlite spend ledger requires node:sqlite (Node >= 22.5); refuse to silently degrade to in-memory (fail-closed)');
+  }
+  const clock = normalizeClock(now);
+  const nowMs = () => Number(clock());
+  const resolved = filePath === ':memory:' ? ':memory:' : path.resolve(filePath);
+  if (resolved !== ':memory:') fs.mkdirSync(path.dirname(resolved), { recursive: true });
+
+  let db;
+  try {
+    db = new DatabaseSync(resolved);
+    // busy_timeout 必须先于 WAL/DDL 设置：多进程同时首次打开时，journal_mode
+    // 切换与建表都可能短暂持有写锁，等待而不是直接抛 database is locked。
+    db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(Number(busyTimeoutMs) || 0))}`);
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA synchronous = NORMAL');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS spend_reservations (
+        id              TEXT PRIMARY KEY,
+        agent_id        TEXT NOT NULL,
+        state           TEXT NOT NULL,
+        amount          TEXT NOT NULL,
+        created_at      INTEGER NOT NULL,
+        expires_at      INTEGER NOT NULL,
+        idempotency_key TEXT,
+        settled_day     TEXT,
+        settled_amount  TEXT,
+        record_json     TEXT NOT NULL
+      )
+    `);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_spend_agent_state ON spend_reservations(agent_id, state)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_spend_agent_idem ON spend_reservations(agent_id, idempotency_key)');
+  } catch (err) {
+    try { db?.close(); } catch { /* already closed */ }
+    throw new Error(`sqlite spend ledger open failed (fail-closed): ${resolved}: ${err?.message || err}`);
+  }
+
+  const stmtGet = db.prepare('SELECT record_json FROM spend_reservations WHERE id = ?');
+  const stmtInsert = db.prepare(`
+    INSERT INTO spend_reservations
+      (id, agent_id, state, amount, created_at, expires_at, idempotency_key, settled_day, settled_amount, record_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtUpdate = db.prepare(`
+    UPDATE spend_reservations
+    SET state = ?, settled_day = ?, settled_amount = ?, record_json = ?
+    WHERE id = ?
+  `);
+  const stmtExpired = db.prepare(`
+    SELECT record_json FROM spend_reservations
+    WHERE state IN ('RESERVED', 'PENDING') AND expires_at <= ?
+    ORDER BY created_at ASC, rowid ASC
+  `);
+  const stmtActiveAgent = db.prepare(`
+    SELECT amount FROM spend_reservations
+    WHERE agent_id = ? AND state IN ('RESERVED', 'PENDING')
+  `);
+  const stmtSettledDay = db.prepare(`
+    SELECT settled_amount, amount FROM spend_reservations
+    WHERE agent_id = ? AND state = 'SETTLED' AND settled_day = ?
+  `);
+  const stmtLiveByIdem = db.prepare(`
+    SELECT record_json FROM spend_reservations
+    WHERE agent_id = ? AND idempotency_key = ? AND state IN ('RESERVED', 'PENDING', 'SETTLED')
+    ORDER BY created_at DESC, rowid DESC LIMIT 1
+  `);
+  const stmtListAgent = db.prepare(`
+    SELECT record_json FROM spend_reservations
+    WHERE agent_id = ? ORDER BY created_at ASC, rowid ASC
+  `);
+  const stmtActiveAgentRecords = db.prepare(`
+    SELECT record_json FROM spend_reservations
+    WHERE agent_id = ? AND state IN ('RESERVED', 'PENDING')
+    ORDER BY created_at ASC, rowid ASC
+  `);
+
+  const runTx = (fn) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* best-effort */ }
+      throw err;
+    }
+  };
+
+  const parseRecord = (json) => {
+    const rec = JSON.parse(json);
+    if (!Array.isArray(rec.history)) rec.history = [];
+    return rec;
+  };
+
+  const getRaw = (id) => {
+    const row = stmtGet.get(String(id));
+    return row ? parseRecord(row.record_json) : null;
+  };
+
+  const saveRecord = (record) => {
+    record.history = Array.isArray(record.history) ? record.history : [];
+    stmtUpdate.run(
+      record.state,
+      record.settledDay ?? null,
+      record.settledAmount ?? null,
+      JSON.stringify(record),
+      record.id,
+    );
+  };
+
+  const insertRecord = (record) => {
+    record.history = Array.isArray(record.history) ? record.history : [];
+    stmtInsert.run(
+      record.id,
+      record.agentId,
+      record.state,
+      record.amount,
+      record.createdAt,
+      record.expiresAt,
+      record.idempotencyKey ?? null,
+      record.settledDay ?? null,
+      record.settledAmount ?? null,
+      JSON.stringify(record),
+    );
+  };
+
+  const pruneInternal = (t) => {
+    const rows = stmtExpired.all(t);
+    for (const row of rows) {
+      const record = parseRecord(row.record_json);
+      record.state = RESERVATION_STATES.EXPIRED;
+      record.expiredAt = t;
+      record.history.push({ state: RESERVATION_STATES.EXPIRED, at: t });
+      saveRecord(record);
+    }
+    return rows.length;
+  };
+
+  const activeAmount = (agentId) => {
+    let sum = 0n;
+    for (const row of stmtActiveAgent.all(agentId)) sum += BigInt(row.amount);
+    return sum;
+  };
+
+  const settledAmount = (agentId, dayKey) => {
+    let sum = 0n;
+    for (const row of stmtSettledDay.all(agentId, dayKey)) {
+      sum += BigInt(row.settled_amount ?? row.amount);
+    }
+    return sum;
+  };
+
+  const findLiveByRequest = (agentId, idempotencyKey) => {
+    const row = stmtLiveByIdem.get(agentId, idempotencyKey);
+    return row ? parseRecord(row.record_json) : null;
+  };
+
+  const failRecord = (record, t, reason) => {
+    record.state = RESERVATION_STATES.FAILED;
+    record.failedAt = t;
+    if (reason) record.failReason = reason;
+    record.history.push({ state: RESERVATION_STATES.FAILED, at: t });
+    saveRecord(record);
+    return { ok: true, state: RESERVATION_STATES.FAILED };
+  };
+
+  const ledger = {
+    backend: 'sqlite',
+    file: resolved,
+
+    async pending(agentId, opts = {}) {
+      const t = opts?.now ?? nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        return activeAmount(agentId).toString();
+      });
+    },
+
+    async spent(agentId, at) {
+      const t = typeof at === 'object' && at !== null
+        ? (at.now ?? nowMs())
+        : (at !== undefined ? Number(at) : nowMs());
+      return runTx(() => {
+        pruneInternal(t);
+        return settledAmount(agentId, utcDayKey(t)).toString();
+      });
+    },
+
+    async reserve(agentId, amount, opts = {}) {
+      const t = opts.now ?? nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const amountStr = atomicAmount(amount, 'reservation amount').toString();
+        const idempotencyRaw = opts.idempotencyKey;
+        const idempotencyKey = idempotencyRaw != null && String(idempotencyRaw).length > 0
+          ? String(idempotencyRaw)
+          : null;
+        const requestId = opts.requestId != null && String(opts.requestId).length > 0
+          ? String(opts.requestId)
+          : null;
+
+        if (idempotencyKey) {
+          const existing = findLiveByRequest(agentId, idempotencyKey);
+          if (existing) {
+            return {
+              reserved: false,
+              duplicate: true,
+              reservationId: existing.id,
+              state: existing.state,
+              reason: `duplicate idempotency key "${idempotencyKey}" already ${existing.state} (reservation ${existing.id})`
+            };
+          }
+        }
+
+        const a = BigInt(amountStr);
+        const max = BigInt(String(opts.maxDaily ?? 0));
+        const base = BigInt(String(opts.spentToday ?? '0'));
+        const settled = settledAmount(agentId, utcDayKey(t));
+        const held = activeAmount(agentId);
+        if (max > 0n && base + settled + held + a > max) {
+          return {
+            reserved: false,
+            reason: `daily cap: ${base + settled + held + a} > maxDaily ${max} (settled + in-flight reservations counted)`
+          };
+        }
+
+        const id = opts.reservationId != null ? String(opts.reservationId) : `rsv_${crypto.randomUUID()}`;
+        if (getRaw(id)) {
+          return { reserved: false, reason: `reservation id collision: ${id}` };
+        }
+        const record = {
+          id,
+          agentId,
+          amount: amountStr,
+          state: RESERVATION_STATES.RESERVED,
+          createdAt: t,
+          expiresAt: t + (opts.ttlMs != null ? Number(opts.ttlMs) : ttlMs),
+          idempotencyKey,
+          requestId,
+          dayKey: utcDayKey(t),
+          history: [
+            { state: RESERVATION_STATES.CREATED, at: t },
+            { state: RESERVATION_STATES.RESERVED, at: t }
+          ]
+        };
+        insertRecord(record);
+        return { reserved: true, reservationId: id, state: RESERVATION_STATES.RESERVED, duplicate: false };
+      });
+    },
+
+    async markPending(reservationId, opts = {}) {
+      const t = opts.now ?? nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const record = getRaw(reservationId);
+        if (!record) return { ok: false, reason: 'unknown reservation' };
+        if (record.state === RESERVATION_STATES.PENDING) {
+          return { ok: true, state: RESERVATION_STATES.PENDING, duplicate: true };
+        }
+        if (record.state !== RESERVATION_STATES.RESERVED) {
+          return { ok: false, state: record.state, reason: `cannot transition ${record.state} -> PENDING` };
+        }
+        record.state = RESERVATION_STATES.PENDING;
+        record.pendingAt = t;
+        record.history.push({ state: RESERVATION_STATES.PENDING, at: t });
+        saveRecord(record);
+        return { ok: true, state: RESERVATION_STATES.PENDING };
+      });
+    },
+
+    async settle(reservationId, opts = {}) {
+      const t = opts.now ?? nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const record = getRaw(reservationId);
+        if (!record) return { ok: false, reason: 'unknown reservation' };
+        if (record.state === RESERVATION_STATES.SETTLED) {
+          return { ok: true, state: RESERVATION_STATES.SETTLED, duplicate: true, amount: record.settledAmount ?? record.amount };
+        }
+        if (!ACTIVE_RESERVATION_STATES.has(record.state)) {
+          return { ok: false, state: record.state, reason: `cannot settle ${record.state}` };
+        }
+        let actual = record.amount;
+        if (opts.amount !== undefined) {
+          actual = atomicAmount(opts.amount, 'settle amount').toString();
+          if (BigInt(actual) > BigInt(record.amount)) {
+            return { ok: false, state: record.state, reason: 'settle amount exceeds reserved amount' };
+          }
+        }
+        record.state = RESERVATION_STATES.SETTLED;
+        record.settledAt = t;
+        record.settledDay = utcDayKey(t);
+        record.settledAmount = actual;
+        record.history.push({ state: RESERVATION_STATES.SETTLED, at: t });
+        saveRecord(record);
+        return { ok: true, state: RESERVATION_STATES.SETTLED, amount: actual };
+      });
+    },
+
+    async fail(reservationId, opts = {}) {
+      const t = opts.now ?? nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const record = getRaw(reservationId);
+        if (!record) return { ok: false, reason: 'unknown reservation' };
+        if (record.state === RESERVATION_STATES.FAILED) {
+          return { ok: true, state: RESERVATION_STATES.FAILED, duplicate: true };
+        }
+        if (!ACTIVE_RESERVATION_STATES.has(record.state)) {
+          return { ok: false, state: record.state, reason: `cannot fail ${record.state}` };
+        }
+        return failRecord(record, t, opts.reason);
+      });
+    },
+
+    async expireStale(opts = {}) {
+      const t = opts.now ?? nowMs();
+      return runTx(() => {
+        const expired = pruneInternal(t);
+        return { expired, now: t };
+      });
+    },
+
+    async get(reservationId) {
+      const t = nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const record = getRaw(reservationId);
+        return record ? cloneRecord(record) : null;
+      });
+    },
+
+    async lookup(agentId, idempotencyKey) {
+      if (idempotencyKey == null || String(idempotencyKey).length === 0) return null;
+      const t = nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const record = findLiveByRequest(agentId, String(idempotencyKey));
+        return record ? cloneRecord(record) : null;
+      });
+    },
+
+    async list(agentId) {
+      const t = nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        return stmtListAgent.all(agentId).map((row) => cloneRecord(parseRecord(row.record_json)));
+      });
+    },
+
+    // Legacy compatibility: release(reservationId) or release(agentId, amount).
+    async release(agentIdOrId, amount) {
+      const t = nowMs();
+      return runTx(() => {
+        pruneInternal(t);
+        const byId = getRaw(agentIdOrId);
+        if (byId) {
+          if (ACTIVE_RESERVATION_STATES.has(byId.state)) return failRecord(byId, t, 'released');
+          return { ok: false, state: byId.state, reason: `cannot release ${byId.state}` };
+        }
+        const live = stmtActiveAgentRecords.all(agentIdOrId)
+          .map((row) => parseRecord(row.record_json))
+          .filter((r) => ACTIVE_RESERVATION_STATES.has(r.state));
+        const target = amount !== undefined
+          ? live.find((r) => BigInt(r.amount) === BigInt(String(amount)))
+          : live[0];
+        if (!target) return { ok: false, reason: 'no matching active reservation' };
+        return failRecord(target, t, 'released');
+      });
+    },
+
+    close() {
+      try { db.close(); } catch { /* already closed */ }
+    }
+  };
+
+  return ledger;
 }
 
 /**
@@ -1070,6 +1482,7 @@ export default {
   createX402Guardrail,
   createInMemorySpendLedger,
   createFileSpendLedger,
+  createSqliteSpendLedger,
   createInMemoryNonceRegistry,
   verifySnapshot,
   verifySettlement,

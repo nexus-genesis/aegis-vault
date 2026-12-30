@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 277/277 pass（审计/轮转子集 73/73）、root 816/816、Solidity 97/97，详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 277/277 pass（审计/轮转子集 73/73）、root 821/821、Solidity 97/97，详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署

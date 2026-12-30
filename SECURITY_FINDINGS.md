@@ -149,7 +149,7 @@
   - 6 个 guardrail 示例一致性检查全部通过。
 
 - **残余风险**
-  - 默认账本仍是单进程内存实现；多实例部署必须注入 Redis/数据库等共享适配器，否则仍是各算各的。文件账本为单主机参考实现，多进程并发写同一文件未做跨进程锁。
+  - 默认账本仍是单进程内存实现；文件账本为单主机单写者参考实现，多进程并发写同一文件未做跨进程锁。**任务 2 补充**：新增 `createSqliteSpendLedger(filePath)`（`node:sqlite`，WAL + `BEGIN IMMEDIATE` 事务）用于同机/共享卷多进程共享账本，2 进程并发预占与共享幂等测试通过；跨主机/弱一致网络存储仍须注入 Redis/DB 适配器。
   - `idempotencyKey` 为显式 opt-in；未传时仍按每次新交易处理（为保持既有测试/调用兼容）。建议接入方在 x402 请求重试链路透传该字段。
   - `withGuardrail()` 以 `doPayment()` 成功返回作为结算确认；真实链上结算场景应由调用方在链上回执确认后显式调用 `guardrail.settle()`。
   - 若调用方同时传入 `spentToday` 与账本内已结算消费，会同时计入（fail-safe 保守，可能误拒但不会突破）。
@@ -258,7 +258,7 @@
   - Solidity 合约测试：本地无 `forge`，**未执行**（环境缺口，需 CI 验证）。
 
 - **测试结果**
-  - `guardrail-x402`：**60 tests，60 pass，0 fail**。
+  - `guardrail-x402`：**65 tests，65 pass，0 fail**（含任务 2 `security-shared-ledger.test.js` 5 个）。
   - `chain-eth`：**97 tests，89 pass，8 fail**；8 个失败均为基线中的陈旧 `SmartAccount.json` artifact 问题（名单与基线完全一致），新增 5 个用例全部通过。
   - `agent-keys`：176 pass。
   - `chain-sol`：7 pass。

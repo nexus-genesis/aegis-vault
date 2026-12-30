@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | P0-1 | AP2 Mandate 金额/币种/资产/收款人/链未绑定授权快照 | **TESTED**（Node 攻击测试通过；未做外部安全评审） | `packages/guardrail-ap2/src/index.js` | `guardrail-ap2/test/security-attack.test.js`（10）+ 既有 13 |
 | P0-2 | x402 授权快照与实际结算请求未绑定；签名窗口篡改；重放 | **TESTED** | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-attack.test.js`（15） |
-| P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失 | **TESTED**（文件账本为参考实现） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11） |
+| P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失、多实例共享 | **TESTED**（含 SQLite 多进程共享账本适配器） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11）、`security-shared-ledger.test.js`（5） |
 | P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程 | **TESTED**（父进程完全失陷 **NOT ADDRESSED**） | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4） |
 | P1-2 | PQC 根身份与链上地址绑定不足 | **SPECIFIED/评估交付**（未改协议） | `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
@@ -49,7 +49,17 @@
   - `RESERVATION_STATES = CREATED/RESERVED/PENDING/SETTLED/FAILED/EXPIRED`，新增 `createInMemorySpendLedger` / `createFileSpendLedger`（JSON + 原子 rename；注明多进程需外部适配器）。
   - `reserve/markPending/settle/fail/expireStale/get/list/lookup`；显式 `idempotencyKey` 重复返回 DENY `duplicate` 并带原 `reservationId`，不重复占用/不二次授权；FAILED/EXPIRED 可重试；活跃预占跨日仍占用；TTL 懒回收；日额度 UTC 00:00 重置，可按结算日归桶。
   - `createX402Guardrail` 支持注入时钟 `now`；`withGuardrail` 支付前 PENDING、成功 settle、异常/篡改 fail 释放。
-- **测试**：11 个并发/幂等/重启/超时/跨日/withGuardrail 用例通过；x402 60/60 pass。
+- **测试**：11 个并发/幂等/重启/超时/跨日/withGuardrail 用例通过。
+
+#### 任务 2 补充：多实例共享预算账本适配器（SQLite）
+
+- **修改前**：内存账本仅单进程；文件账本为单写者 JSON 快照，多进程并发写同一文件会互相覆盖/超卖。
+- **修改后**：新增导出 `createSqliteSpendLedger(filePath, { ttlMs, now, busyTimeoutMs })`（`node:sqlite`，Node ≥ 22.5；不可用时 fail-closed 抛错）：
+  - 表 `spend_reservations` + WAL + `busy_timeout`（先于 WAL/DDL 设置，避免多进程首次打开 `database is locked`）。
+  - 每个操作（reserve/markPending/settle/fail/get/list/lookup/pending/spent/release/expireStale）在 `BEGIN IMMEDIATE` 写锁事务内完成读-改-写，跨进程串行化；幂等键、日额度求和、预占插入原子。
+  - 接口与内存/文件账本一致，可直接注入 `createX402Guardrail({ spendLedger })`；额外提供 `close()`。
+  - 边界：SQLite 适用于**同机/共享文件系统多进程**；跨主机/弱一致网络存储仍需实现同一 async 接口的 Redis/DB 适配器。
+- **测试**：`security-shared-ledger.test.js` 5 个用例（状态机/TTL、2 个独立进程并发 5×300 在 maxDaily=1000 下恰好 3 笔成功、跨进程共享幂等键只落 1 笔、跨进程 settle 即时可见、guardrail 注入共享账本并发不超限）；x402 全量 **65/65 pass**。
 
 ### P1-1 Signer Worker 诚实威胁模型（`8167cac`）
 
