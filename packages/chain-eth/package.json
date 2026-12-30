@@ -11,6 +11,7 @@
     "./smart-account": "./src/smart-account.js",
     "./client": "./src/client.js",
     "./chain": "./src/chain-connection.js",
+    "./root-identity": "./src/root-identity.js",
     "./test-helpers/local-chain": "./test/helpers/local-chain.mjs",
     "./test-helpers/load-artifact": "./test/helpers/load-artifact.mjs"
   },

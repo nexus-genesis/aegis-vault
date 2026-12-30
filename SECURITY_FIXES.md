@@ -1,7 +1,7 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~4 补充）
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（本地提交，**未推送远程**）
+> 分支：`security/p0-remediation`（本地提交；任务 3 及之前提交已推送至 `origin/security/p0-remediation`，任务 4 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 未修改）
 > 约束：只做安全修复、不扩展功能；修改前先复现/先失败；未删除或篡改原有失败测试；未执行真实链上支付/部署/生产配置变更；未提交 `main`。
 
@@ -14,6 +14,10 @@
 | `a07db38` | 第二轮 P0-3：x402 预算预占账本状态机、幂等、持久化、过期回收 |
 | `8167cac` | 第三轮 P1-1 ~ P1-4：Signer 威胁模型纠偏、PQC 评估、白名单 fail-closed、链安全等级元数据 |
 | `49462ee` | 第四轮 P1-5：审计事件标识/顺序/重复防护/写失败 fail-closed/多实例锁/checkpoint 与锚定截断检测 |
+| `d2eddd5` / `c3b60f0` | 第五轮：全量回归、六份报告与文档治理（P2） |
+| `decc93c` | 任务 1：pinned solc 0.8.24 编译、Foundry v1.11.0 验证 P1-3 Solidity 白名单（97/97）并重建 artifact 清除 29 个基线失败 |
+| `e59ad83` | 任务 2：SQLite 多实例共享预算账本 `createSqliteSpendLedger`（同机多进程 WAL + `BEGIN IMMEDIATE`） |
+| `ec709cf` | 任务 3：`ChainConnection` 特权操作广播前审计（fail-closed）+ 生产审计配置 preflight |
 
 ## 1. 修复总表
 
@@ -23,7 +27,7 @@
 | P0-2 | x402 授权快照与实际结算请求未绑定；签名窗口篡改；重放 | **TESTED** | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-attack.test.js`（15） |
 | P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失、多实例共享 | **TESTED**（含 SQLite 多进程共享账本适配器） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11）、`security-shared-ledger.test.js`（5） |
 | P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程 | **TESTED**（父进程完全失陷 **NOT ADDRESSED**） | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4） |
-| P1-2 | PQC 根身份与链上地址绑定不足 | **SPECIFIED/评估交付**（未改协议） | `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
+| P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1） |
 | P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
@@ -69,8 +73,17 @@
 
 ### P1-2 PQC 身份绑定评估（`8167cac`，仅文档）
 
-- 新增 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`：链上只认 secp256k1 `ecrecover`，不能证明 PQC 根派生；缺根身份注册/轮换/全局撤销；比较方案 A 维持现状 / B `RootIdentityRecord`（推荐，未实现）/ C 链上 ML-DSA（1.2M–9.7M gas/次，暂不部署）。
+- 新增 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`：链上只认 secp256k1 `ecrecover`，不能证明 PQC 根派生；缺根身份注册/轮换/全局撤销；比较方案 A 维持现状 / B `RootIdentityRecord`（推荐）/ C 链上 ML-DSA（1.2M–9.7M gas/次，暂不部署）。
 - **未修改**协议、密钥格式、派生逻辑。
+
+#### 任务 4 补充：PQC 根身份链上记录（方案 B）
+
+- **修改前**：根身份无链上注册/轮换/全局撤销记录；链下无标准化的 `RootIdentityRecord` 签名格式与验签入口。
+- **修改后**（新增独立文件，**不修改 `SmartAccount` ABI/存储/验签**，不改既有 `registerSession` 语义）：
+  - `contracts/solidity/src/RootIdentityRegistry.sol`：`registryKey`（部署者）唯一可写；`registerRootIdentity(rootId, recordHash, ethAddress, solAddress, derivationVersion, issuedAt, expiresAt)`；`rotateRootIdentity(oldRootId, newRootId, ...)` 原子把旧记录 `supersededBy=new`、新记录 `supersedes=old`；`revokeRootIdentity(rootId)`；`isRootActive(rootId)` 检查存在、未撤销、未轮换、`block.timestamp ∈ [issuedAt, expiresAt]`；`getRoot`；事件 `RootRegistered/RootRotated/RootRevoked`；错误 `NotRegistryKey/InvalidRootRecord/RootAlreadyExists/RootNotFound/RootNotActive`。链上只存 `recordHash` 承诺，**不验证 ML-DSA 签名**（受信 `registryKey` 管理 + 链下验签）。
+  - `packages/chain-eth/src/root-identity.js`：`rootId = keccak256("aegis-root-identity|scheme|schemeVersion|" || pqcPublicKey)`；`recordHash = keccak256(键排序的规范化记录载荷)`；`createRootIdentityRecord()` 用 `deriveEthWalletFromPQC` 派生 ETH 地址并用 ML-DSA `signSync` 签名；`verifyRootIdentityRecord()` 异步验签 + scheme/`derivationVersion` fail-closed + rootId 一致性 + 时间窗（可 `checkTime:false`）；`verifyRootIdentityForAddress()` 额外比对会话 `agentEvmAddress`；`rootIdentityToRegistryArgs()` 输出链上调用参数（`solAddress` 缺省 `bytes32(0)`）。通过 `packages/chain-eth/src/index.js` 命名导出、`package.json` 增加 `./root-identity` 子路径导出。
+  - **诚实边界**：现有 ETH 派生以 PQC 私钥哈希为种子，公钥无法反推地址，记录是“PQC 根私钥持有者签名的地址声明”，不是公钥确定性派生证明；链上 registry 是受信管理员清单；`SmartAccount` 不自动强制 session 地址等于记录地址；`revokeRootIdentity` 不替代 `revokeSession`；Solana 仍无链上 Program/PDA 约束。
+- **测试**：`contracts/solidity/test/RootIdentityRegistry.t.sol` 11 个（权限/参数校验/注册读取/重复/轮换/撤销/时间窗）；`packages/chain-eth/test/security-root-identity.test.js` 5 个（生成验证、字段篡改检测、过期/未生效、supersedes 纳入签名、registry 参数确定性）；Solidity 全量 **108/108 pass**，chain-eth **108/108 pass**，root Node **835/835 pass**。
 
 ### P1-3 白名单 fail-closed（`8167cac`）
 
@@ -112,8 +125,8 @@
 
 ## 3. 约束与回滚说明
 
-- 所有改动均在 `security/p0-remediation` 分支本地提交；未推送远程，未触碰 `main`。
+- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3 及之前提交已推送至 `origin/security/p0-remediation`，任务 4 为本地提交（未推送）。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
-- 未全局安装 Foundry；本轮临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity 97/97 测试；未执行真实链上支付/部署。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 3 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 4 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

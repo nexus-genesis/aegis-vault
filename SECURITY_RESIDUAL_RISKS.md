@@ -1,7 +1,7 @@
 # SECURITY_RESIDUAL_RISKS — 安全整改残余风险与未解决项
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（本地提交，未推送）
+> 分支：`security/p0-remediation`（任务 3 及之前已推送 `origin/security/p0-remediation`；任务 4 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 不修改）
 > 说明：本清单只记录**修复后仍存在**的风险、环境缺口与未实现能力，不把 `IMPLEMENTED/TESTED` 表述为 `PRODUCTION-READY`。
 
@@ -10,7 +10,7 @@
 | ID | 残余风险 | 影响 | 当前状态 | 补偿控制 / 下一步 |
 |---|---|---|---|---|
 | R-P1-1 | Signer Worker 无法抵御“父进程完全失陷” | 攻击者控制父进程时持有 envelope+password，可离线解密或驱动签名；KMS/HSM 未实现 | **NOT ADDRESSED**（已在代码/模型/报告如实标注） | 生产敏感密钥应托管于 KMS/HSM/独立硬件签名器；本轮仅做脱敏、错误回显修复、孤儿进程清理和诚实威胁模型 |
-| R-P1-2 | PQC 根身份未在链上注册/轮换/全局撤销；链上只认 secp256k1 `ecrecover` | 无法在链上证明 PQC 根派生或吊销根身份 | **SPECIFIED/评估**，未改协议 | 按评估方案 B 设计 `RootIdentityRecord`（PQC 公钥、derivationVersion、地址、有效期、supersedes、撤销、PQC 根签名）；需协议评审后再实现 |
+| R-P1-2 | 方案 B 已实现独立 `RootIdentityRegistry`（注册/轮换/撤销）与链下 ML-DSA 记录签名/验签；但链上不验证 ML-DSA、写入依赖受信 `registryKey`、不证明 ETH 地址由 PQC 公钥确定性派生、`SmartAccount` 未强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上仍只认 secp256k1 `ecrecover` | 链上 registry 是受信管理员清单 + 链下签名声明，不是 trustless 链上 PQC 验签；仍无法在链上证明 PQC 派生 | **IMPLEMENTED + TESTED（方案 B，有限范围）**；链上 PQC 验签仍 **NOT IMPLEMENTED** | 链下服务注册 session 前调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress` 并拒绝无效记录；将 `recordHash` 锚定到 `AuditAnchor`；按需引入 registry 多签/治理；如需强制绑定或链上 ML-DSA 验签，需协议变更确认与独立评审；根撤销同时调用 `revokeSession` |
 | R-P1-3-SOL | ~~Solidity 白名单 fail-closed 改动未编译、未测试~~ → **已关闭** | 已用 pinned solc 0.8.24 编译 + Foundry v1.11.0 执行 97/97 合约测试（含 3 个 P1-3 专项：空数组拒绝、`"*"` 开放） | **IMPLEMENTED + TESTED** | CI 需固定 solc 0.8.24 / Foundry 版本并重跑；工具链二进制未提交仓库 |
 | R-P1-4-SOL | Solana 路径仍为链下软约束，无 Program/PDA 链上额度/白名单/replay 保护 | 链下服务失陷时 Solana 路径无最后一道链上防线 | **未解决**（已通过 `CHAIN_SECURITY_MODEL` 明示） | 仅将 Solana 用于低风险/限额场景；规划 Program/PDA 级硬约束；UI/SDK 必须读取模型标签，不得称其与 EVM 等价 |
 
@@ -43,13 +43,13 @@
 ## 4. 明确未做的事（边界确认）
 
 - 未执行真实链上支付、资金转移、合约部署。
-- 未推送任何远程分支，未合并/提交 `main`。
-- 未全局安装 Foundry/solc；本轮使用临时下载的 Foundry v1.11.0 与 gitignored `contracts/solidity/bin/solc-0.8.24.exe` 执行 97/97 合约测试；CI 需固定版本并重建 artifact。
+- 未推送 `main`、未合并；任务 3 及之前按用户明确要求推送至 `origin/security/p0-remediation`，任务 4 未推送。
+- 未全局安装 Foundry/solc；本轮使用临时下载的 Foundry v1.11.0 与 gitignored `contracts/solidity/bin/solc-0.8.24.exe` 执行 108/108 合约测试；CI 需固定版本并重建 artifact。
 - 未修改 `NexusGenesis`（其工作区原有未提交文件/敏感文件未被触碰或 `git add`）。
 - P2 文档治理已完成主体（五级口径映射、旧承诺归档/清理、模块-源码-测试映射、未闭环差距记录）；`SECURITY_INVARIANTS.md` 正文旧三级标签的逐条替换为可选后续事项。
 
 ## 5. 风险等级汇总
 
-- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana 无链上强制）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的跨主机共享存储适配、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线与生产审计配置 preflight 已关闭/缓解。
+- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana 无链上强制）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的跨主机共享存储适配、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight 与方案 B 根身份记录/独立注册表（有限范围）已关闭/缓解。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

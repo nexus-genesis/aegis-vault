@@ -1,6 +1,6 @@
 # Status — Aegis Vault
 
-> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`，本地提交，未推送）
+> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`；任务 3 及之前已推送 `origin/security/p0-remediation`，任务 4 为本地提交）
 > 前身为 `nexusgenesis-agent-keys`；旧 NexusGenesis L1 已归档，不属于本仓库。
 
 ## 状态口径（五级）
@@ -8,8 +8,8 @@
 `SPECIFIED` → `IMPLEMENTED` → `TESTED` → `SECURITY-REVIEWED` → `PRODUCTION-READY`
 
 - 本仓库当前最高只达到 **TESTED（Node 本地 + Solidity 本地）**；**尚未**达到 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
-- Solidity 已用 pinned solc 0.8.24 编译、Foundry v1.11.0 执行 **97/97 测试通过**（含 P1-3 白名单专项 3 个）；工具链未全局安装/未提交，CI 需固定版本。
-- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **830/830 pass**。
+- Solidity 已用 pinned solc 0.8.24 编译、Foundry v1.11.0 执行 **108/108 测试通过**（含 P1-3 白名单专项 3 个、任务 4 根身份注册表 11 个）；工具链未全局安装/未提交，CI 需固定版本。
+- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **835/835 pass**。
 
 ## 模块状态
 
@@ -18,7 +18,7 @@
 | PQC 密钥 / 托管 / takeover | `packages/agent-keys`（`aegis-vault`） | `src/pqc.js`、`src/signer.js`、`src/takeover.js` | `test/*.test.js`（176 tests / 176 pass） | **TESTED**（父进程完全失陷为 NOT ADDRESSED，见残余风险） |
 | CLI / 本地 MCP | `packages/agent-keys-cli`、`agent-keys-mcp` | `src/*` | 无 `test` 脚本 | **IMPLEMENTED**（未测试） |
 | Agent SDK | `packages/agent-sdk` | `src/*` | `test/*.test.js`（108 / 108） | **TESTED** |
-| EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`contracts/solidity/src/SmartAccount.sol` | `test/*.test.js`（103 / 103）；`forge test`（97 / 97） | JS + Solidity 均 **TESTED**（ChainConnection 特权操作先审计后广播） |
+| EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`src/root-identity.js`、`contracts/solidity/src/SmartAccount.sol`、`contracts/solidity/src/RootIdentityRegistry.sol` | `test/*.test.js`（108 / 108）；`forge test`（108 / 108） | JS + Solidity 均 **TESTED**（ChainConnection 特权操作先审计后广播；根身份方案 B 独立注册表 + 链下 PQC 记录，链上不验 ML-DSA、受信 `registryKey`） |
 | Solana / 多链适配 | `packages/chain-sol`、`chain-adapters` | `src/sol.js`、`src/*` | 7 / 7、17 / 17 | **TESTED**（Solana 仅链下软约束，`CHAIN_SECURITY_MODEL` 已声明） |
 | x402 支付护栏（P0-2/P0-3/P1-3） | `packages/guardrail-x402` | `src/index.js` | `test/*.test.js`（65 / 65） | **TESTED**（同机多进程可用 SQLite 共享账本；跨主机需 Redis/DB 适配器） |
 | AP2 证据绑定（P0-1） | `packages/guardrail-ap2` | `src/index.js` | 23 / 23 | **TESTED** |
@@ -35,15 +35,15 @@
   - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
   - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
   - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
-- 全量回归：Node **830 / 830 pass**；Solidity **97 / 97 pass**；`test:guardrail-examples` 6/6 pass。
+- 全量回归：Node **835 / 835 pass**；Solidity **108 / 108 pass**；`test:guardrail-examples` 6/6 pass。
 
 ## Known open gaps
 
 见 [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md) 与 [SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md)。关键未解决项：
 
 - Signer 父进程完全失陷（无 KMS/HSM，`NOT ADDRESSED`）。
-- PQC 根身份链上注册/轮换/撤销未实现（仅评估文档 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`）。
-- ~~Solidity 白名单改动未编译验证；94 个合约测试未执行~~ → 已解决（97/97 pass，含 P1-3 专项 3）。
+- PQC 根身份方案 B（链下 ML-DSA 记录签名/验签 + 独立 `RootIdentityRegistry` 注册/轮换/撤销）已实现并测试；但链上不验证 ML-DSA（受信 `registryKey` 清单）、不证明 ETH 地址由公钥确定性派生、`SmartAccount` 未强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上 PQC 验签仍未实现（见 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` §5.3）。
+- ~~Solidity 白名单改动未编译验证；94 个合约测试未执行~~ → 已解决（108/108 pass，含 P1-3 专项 3 与根身份注册表 11）。
 - Solana 无链上 Program/PDA 强制约束。
 - 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；ChainConnection 链上特权操作审计与生产审计配置 preflight 已完成；跨主机共享预算存储（Redis/DB）、多实例审计集中存储、生产锚定部署/密钥托管与 `mcp-server` revoke/freeze MCP 工具入口未完成。
 - 外部独立安全评审（Phase 2 audit）尚未完成报告；不得将当前状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

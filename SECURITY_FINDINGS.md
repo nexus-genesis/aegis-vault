@@ -209,16 +209,20 @@
   - `SECURITY_INVARIANTS.md` §3.0；`docs/ONCHAIN-MLDSA44-VERIFIER-EVALUATION.md`；`docs/SPEND-MANDATE-SPEC.md`；`docs/2026-12-04-pqc-scheme-hardening-log.md`
 
 - **本轮处理**
-  - 只形成技术方案与兼容性评估，**未修改链上协议、密钥格式或派生算法**。
-  - 新增 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`：现状表、信任边界、方案 A/B/C 兼容性、根身份注册/轮换/撤销流程。
+  - 第一轮只形成技术方案与兼容性评估，**未修改链上协议、密钥格式或派生算法**；新增 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`：现状表、信任边界、方案 A/B/C 兼容性、根身份注册/轮换/撤销流程。
+  - **任务 4（方案 B 落地）**：新增独立合约与链下记录模块，**不修改 `SmartAccount` ABI/存储/验签与 `registerSession` 语义**。
+    - `contracts/solidity/src/RootIdentityRegistry.sol`：`registryKey`（部署者）唯一可写；`registerRootIdentity` / `rotateRootIdentity`（旧 `supersededBy=new`、新 `supersedes=old`）/ `revokeRootIdentity`；`isRootActive`（存在、未撤销、未轮换、`block.timestamp ∈ [issuedAt, expiresAt]`）；`getRoot`；事件 `RootRegistered/RootRotated/RootRevoked`；错误 `NotRegistryKey/InvalidRootRecord/RootAlreadyExists/RootNotFound/RootNotActive`。链上只存 `recordHash` 承诺与状态字段，**不验证 ML-DSA 签名**。
+    - `packages/chain-eth/src/root-identity.js`：`computeRootId`（`keccak256("aegis-root-identity|scheme|schemeVersion|" || pqcPublicKey)`）、`canonicalRootIdentityPayload`（键排序显式字段白名单）、`hashRootIdentityRecord`、`createRootIdentityRecord`（`deriveEthWalletFromPQC` + ML-DSA `signSync`）、`verifyRootIdentityRecord`（异步验签 + scheme/`derivationVersion` fail-closed + rootId 一致 + 时间窗）、`verifyRootIdentityForAddress`（比对会话 `agentEvmAddress`）、`rootIdentityToRegistryArgs`。导出到 `index.js` 与 `./root-identity` 子路径。
+    - **诚实边界**：现有 ETH 派生以 PQC 私钥哈希为种子，公钥无法反推地址，因此记录是“PQC 根私钥持有者签名的地址声明”，不是公钥确定性派生证明；链上 registry 是受信 `registryKey` 管理员清单，不是 trustless PQC 验签；`SmartAccount` 不自动强制 session 地址等于记录地址；`revokeRootIdentity` 不替代 `revokeSession`（旧会话仍需撤销）；Solana 地址仅记录为字段，仍无链上 Program/PDA 约束。
+    - **测试**：`contracts/solidity/test/RootIdentityRegistry.t.sol` 11 个（权限、参数校验、注册/读取、重复拒绝、轮换标记旧 superseded、非法轮换、撤销与重复撤销、已撤销不可轮换、时间窗、未知根）；`packages/chain-eth/test/security-root-identity.test.js` 5 个（生成/验证/派生地址一致；篡改 `ethAddress`/`expiresAt`/`derivationVersion`/`rootSignature`/`pqcPublicKey` 被检测；过期/未生效与 `checkTime:false`；`supersedes` 纳入签名/`recordHash`；registry 参数与零值 `solAddress` 确定性）。Solidity 108/108、chain-eth 108/108、root Node 835/835 通过。
 
 - **建议方案**
   - 短期维持方案 A（链下 PQC 验签 + 链上 ECDSA 锚），但文档/UI 明确边界。
-  - 下一阶段实施方案 B：`RootIdentityRecord`（`rootId`、PQC 公钥/方案、`derivationVersion`、派生地址、有效期、`supersedes`、撤销、PQC 根签名）；先链下校验，可选锚定哈希；不改现有 `registerSession` ABI/存储。
+  - 方案 B 的 `RootIdentityRecord` 链下签名/验签与独立 `RootIdentityRegistry` 已实现（任务 4）；后续可选：链下服务强制要求已验证记录后才允许注册 session、把 `recordHash` 锚定到 `AuditAnchor`、引入受信管理员的去信任化/多签治理。
   - 方案 C（链上 ML-DSA 验签）继续暂不部署（gas 1.2M–9.7M/次）。
 
 - **残余风险**
-  - 当前链上地址与 PQC 根无可验证绑定；根轮换/撤销未实现；链上不具备后量子验签能力。
+  - 链上 `RootIdentityRegistry` 不验证 ML-DSA，写入依赖受信 `registryKey` 单点；链下无法从 PQC 公钥确定性重算 ETH 地址（仅验证签名声明）；`SmartAccount` 未强制 session 地址与记录一致；根身份撤销不会自动撤销已注册会话；链上仍只做 secp256k1 `ecrecover`，不具备后量子验签能力。
 
 ---
 
@@ -366,7 +370,7 @@
 
 - **测试结果**
   - `mcp-server` 审计/轮转相关：**73 tests，73 pass，0 fail**。
-  - `packages/chain-eth`：**103 tests，103 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4；重建 artifact 后基线失败消除）。
+  - `packages/chain-eth`：**108 tests，108 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5；重建 artifact 后基线失败消除）；Solidity 全量 **108/108 pass**（含任务 4 `RootIdentityRegistryTest` 11）。
   - `mcp-server` 全量：**282 tests，282 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5）。
 
 - **残余风险**

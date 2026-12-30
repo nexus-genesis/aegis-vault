@@ -1,7 +1,7 @@
 # PQC 根身份与链上地址绑定评估（P1-2）
 
-> 日期：2026-12-30
-> 范围：`aegis-vault`；本轮**只做评估，不改变链上协议、密钥格式或地址派生**。
+> 日期：2026-12-30（任务 4 更新：方案 B 已落地实现与测试）
+> 范围：`aegis-vault`；评估阶段不改变链上协议、密钥格式或地址派生。任务 4 按方案 B 新增**独立** `RootIdentityRegistry` 与链下记录签名/验签，**不修改 `SmartAccount` ABI/存储/验签**。
 > 关联文档：`SECURITY_INVARIANTS.md` §3.0、`docs/ONCHAIN-MLDSA44-VERIFIER-EVALUATION.md`、`docs/2026-12-04-pqc-scheme-hardening-log.md`、`docs/SPEND-MANDATE-SPEC.md`
 
 ## 1. 现状（源码事实）
@@ -75,15 +75,42 @@ RootIdentityRecord {
 3. **撤销**：将旧记录 `revokedAt` 置位并广播/锚定；在 EVM 上调用 `revokeSession`（若已存在会话）；Solana 需链下 registry 或未来 Program 检查。
 4. **校验**：链下验证 `rootSignature`、`derivationVersion`、地址派生一致性、`revokedAt` 为空、`expiresAt` 未过；EVM 链上仍只验证 `agentEvmAddress`，直到方案 C 落地。
 
-## 5. 结论与状态
+## 5. 方案 B 落地实现（任务 4，2026-12-30）
+
+### 5.1 文件与入口
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 独立链上注册表 | `contracts/solidity/src/RootIdentityRegistry.sol` | `registryKey`（部署者）唯一可写；`registerRootIdentity` / `rotateRootIdentity` / `revokeRootIdentity`；`isRootActive` 检查存在、未撤销、未轮换、时间窗（`block.timestamp` 在 `[issuedAt, expiresAt]`）；`getRoot` 读取记录；事件 `RootRegistered` / `RootRotated` / `RootRevoked` |
+| 合约测试 | `contracts/solidity/test/RootIdentityRegistry.t.sol` | 11 个用例：权限、参数校验、注册/读取、重复拒绝、轮换（旧 `supersededBy=new`、新 `supersedes=old`）、非法轮换、撤销与重复撤销、已撤销不可轮换、时间窗、未知根 |
+| 链下记录与验签 | `packages/chain-eth/src/root-identity.js` | `computeRootId`、`canonicalRootIdentityPayload`、`hashRootIdentityRecord`、`createRootIdentityRecord`（ML-DSA 签名）、`verifyRootIdentityRecord`（异步验签 + 时间窗 + rootId 校验）、`verifyRootIdentityForAddress`（会话地址一致校验）、`rootIdentityToRegistryArgs` |
+| 链下测试 | `packages/chain-eth/test/security-root-identity.test.js` | 5 个用例：生成/验证/派生地址一致；篡改 `ethAddress`/`expiresAt`/`derivationVersion`/`rootSignature`/`pqcPublicKey` 被检测；过期/未生效与 `checkTime:false`；`supersedes` 纳入签名与 `recordHash`；registry 参数与零值 `solAddress` 确定性 |
+
+### 5.2 记录格式与哈希
+
+- `rootId = keccak256("aegis-root-identity|" + scheme + "|" + schemeVersion + "|" || pqcPublicKey)`；`scheme = ml-dsa-44`，`schemeVersion = 1`，`derivationVersion = 1`。
+- 被签名的载荷是显式字段白名单的规范化 JSON（键排序）：`derivationVersion`、`ethAddress`、`expiresAt`、`issuedAt`、`pqcPublicKey`、`rootId`、`scheme`、`schemeVersion`、`solAddress`、`supersedes`。
+- `recordHash = keccak256(规范化载荷)`；链上只存该承诺与 `ethAddress/solAddress/derivationVersion/issuedAt/expiresAt/supersedes/supersededBy/revokedAt` 等状态字段，完整记录留在链下/审计日志。
+- 链下 `verifyRootIdentityRecord` 校验字段合法、`rootId` 与 PQC 公钥/scheme 一致、ML-DSA 签名有效、时间窗口（默认开启）；`verifyRootIdentityForAddress` 额外要求记录 `ethAddress` 等于会话 `agentEvmAddress`。
+
+### 5.3 诚实边界（不得过度宣称）
+
+1. **链上不验证 ML-DSA 签名**：`RootIdentityRegistry` 只验证字段一致性与状态机，写入权限由 `registryKey`（部署者/受控管理员）单点信任保证；链下 SDK 必须先用 `verifyRootIdentityRecord` 验证根签名再提交。因此该注册表是“受信管理员维护的清单 + 链下 PQC 签名 attestation”，不是 trustless 的链上 PQC 验签。
+2. **不证明地址由 PQC 公钥确定性派生**：现有 ETH 派生 `deriveEthWalletFromPQC` 以 PQC 私钥哈希为种子，公钥无法反推地址；记录证明的是“持有 PQC 根私钥者对某地址的签名声明”，链下可验签，但不能从公钥独立重算地址。
+3. **`SmartAccount` 未强制绑定**：`SmartAccount` 仍只校验 `session.agentEvmAddress`；本注册表不自动阻止注册与 `record.ethAddress` 不一致的 session，也未修改 `registerSession` 语义/存储。接入强制校验需另行协议变更与审计。
+4. **撤销粒度**：`revokeRootIdentity` 只把根记录标记为失效（`isRootActive=false`）；已注册会话仍需另行 `revokeSession`，旧派生地址不会因根撤销而在 `SmartAccount` 自动失效。
+5. Solana 地址当前仅作为记录字段声明并写入注册表，Solana 链上 Program/PDA 强制约束仍未实现。
+
+## 6. 结论与状态
 
 | 项 | 状态 |
 |---|---|
 | 链下 PQC 根身份 + 域分离派生 | IMPLEMENTED |
 | EVM SmartAccount secp256k1 验签与会话撤销 | IMPLEMENTED / TESTED（合约测试需 Foundry） |
-| 根身份注册记录（PQC 签名可验） | SPECIFIED（本评估） |
-| 根身份轮换/撤销 | SPECIFIED（本评估） |
+| 根身份注册记录（链下 PQC 签名可验 + 链上 commitment 清单） | IMPLEMENTED / TESTED（本地 Node 5 + Solidity 11） |
+| 根身份轮换/撤销（链上状态机 + 链下签名记录） | IMPLEMENTED / TESTED（本地 Solidity 11） |
 | 链上 PQC 验签 | NOT IMPLEMENTED（已评估暂不部署） |
+| SmartAccount 强制 session 地址 == 根记录 ethAddress | NOT IMPLEMENTED（需协议变更确认） |
 | Solana 链上 Program/PDA 约束 | NOT IMPLEMENTED（仅有链下 ed25519） |
 
-**本轮结论**：不修改链上协议；保持现状 + 明确安全边界；下一阶段优先落地方案 B 的根身份记录与轮换/撤销校验，再决定是否把哈希锚定到链上。
+**结论**：方案 B 的独立注册表、链下 ML-DSA 记录签名/验签、注册/轮换/撤销状态机已实现并通过本地测试；保持 `SmartAccount` ABI/存储/验签不变。链上 PQC 验签、受信 admin 去信任化、SmartAccount 强制绑定与 Solana 链上约束仍为后续待办。最高状态为 `TESTED`（本地），不是 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

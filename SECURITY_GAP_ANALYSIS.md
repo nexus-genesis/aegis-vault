@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 277/277 pass（审计/轮转子集 73/73）、root 830/830、Solidity 97/97，详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 282/282 pass（审计/轮转子集 78/78）、root 835/835、Solidity 108/108，详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署
@@ -73,7 +73,7 @@
     测试证据：`audit-anchor.test.js` **21 例**（replay 跨卷/篡改/断链、verify 位置绑定失配 +
     轮转 dropped 语义、gate/fail-closed、tick 全路径 stub：锚定成功/幂等跳过/拒锚/localChain
     停用/失败重试/重启 latest 对齐、锚定后重算整链 → 链上锚失配端到端）+ foundry
-    `AuditAnchor.t.sol` **7 例**（权限/单调/读取/事件）——第五轮使用临时 Foundry v1.11.0 + solc 0.8.24 执行全套 **97/97 pass**（含 P1-3 白名单专项 3）；CI 需固定工具链版本并重建 artifact，详见 `SECURITY_TEST_REPORT.md`。
+    `AuditAnchor.t.sol` **7 例**（权限/单调/读取/事件）——使用临时 Foundry v1.11.0 + solc 0.8.24 执行全套 **108/108 pass**（含 P1-3 白名单专项 3、任务 4 根身份注册表 11）；CI 需固定工具链版本并重建 artifact，详见 `SECURITY_TEST_REPORT.md`。
     复核修复 R4（轮转深度绑定）：`AUDIT_LOG_MAX_BYTES` 轮转合法裁剪本地 `trail.count`，绝对
     `entryCount` 回退/超本地数不得再自动判篡改（会误报）——只有"已锚且仍在本地的前缀"做位置
     绑定校验（重写/插入/断链仍失配告警）；覆盖数超本地 → `dropped` 信息性（链上仅存证据）。
@@ -89,13 +89,14 @@
   - 多次轮转后 `.1` 旧卷**头部不可验**（更旧卷已删除，保留期边界）；当前卷（活跃审计面）始终严格校验。
   - 多进程并发 append 同一 `AUDIT_LOG_FILE`：**P1-5（第四轮）已补原子目录锁 + 锁内重读尾续链参考实现**（`audit-log.js`），但仅保证共享文件系统原子 `mkdir` 语义、属单机/共享卷参考实现；生产高并发/NFS 弱一致场景仍需集中式 append-only 存储适配器（详见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-LOCK）。
   - **P1-5 补充（2026-12-30，第四轮）**：已关闭/部分关闭项——事件 `eventId/seq/agentId/authorizationId/txId/eventType` 字段、重复事件拒绝、写失败抛 `AuditError`（不推进链）、`assertAuditWritable` 关键操作预检、`verifyAuditIntegrity`（checkpoint/跨卷/seq/eventId 检测修改/删除/插入/重排/乱序）、`verifyAuditAgainstAnchors({strictTail})` 严格截断告警、多实例文件锁、SmartAccount 撤销/冻结审计钩子（fail-closed）；测试 `audit-integrity-p1-5.test.js`（14）与 `security-audit-hook.test.js`（2）。
-  - **P1-5 仍打开（未闭环）**：本地 checkpoint 与日志同目录（可被同权限攻击者同时删除）→ 需生产开启链上锚定/集中收集游标；`AuditAnchor` 锚定服务默认关闭、anchoringKey 托管未在 KMS；`AUDIT_REQUIRE_DURABLE` 默认关；`ChainConnection` 链上撤销/冻结广播尚未接审计 sink；`mcp-server` 无 revoke/freeze MCP 工具。以上见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-*。
+  - **P1-5 仍打开（未闭环）**：本地 checkpoint 与日志同目录（可被同权限攻击者同时删除）→ 需生产开启链上锚定/集中收集游标；`AuditAnchor` 锚定服务默认关闭、anchoringKey 托管未在 KMS；`AUDIT_REQUIRE_DURABLE` 默认关；`mcp-server` 无 revoke/freeze MCP 工具。**任务 3 已补**：`ChainConnection` 7 个链上特权操作广播前审计（fail-closed）、`server.js` 注入统一 `recordAudit`、生产启动 `assertAuditProductionReady` 缺项拒绝启动。以上见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-*。
 
-### GAP-003 — PQC 根身份链上注册/轮换/撤销缺失（Open，P1-2 仅评估）
+### GAP-003 — PQC 根身份链上注册/轮换/撤销缺失（部分闭环：任务 4 方案 B 已实现；链上 PQC 验签仍 Open）
 
-- 声明：链上 `SmartAccount` 只以 secp256k1 `ecrecover` 认证已注册 EVM 地址，不证明该地址由 PQC 根派生；无根身份注册、轮换（supersedes）与全局撤销记录。
-- 现状：评估文档 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` 已完成（方案 A/B/C 对比；推荐 B `RootIdentityRecord`，暂不部署链上 ML-DSA）。
-- 承接：协议评审后实现根身份记录与撤销；在此之前对外表述必须保留“链上只认 EVM 地址、PQC 为链下根身份”的限制（INV-001/README 已注明）。
+- 声明：链上 `SmartAccount` 只以 secp256k1 `ecrecover` 认证已注册 EVM 地址，不证明该地址由 PQC 根派生；原无根身份注册、轮换（supersedes）与全局撤销记录。
+- 现状（任务 4）：已新增**独立** `contracts/solidity/src/RootIdentityRegistry.sol`（`registryKey` 管理注册/轮换/撤销/时间窗，只存 `recordHash` 承诺）与 `packages/chain-eth/src/root-identity.js`（ML-DSA 签名记录、异步验签、地址一致校验、registry 参数）；测试 Node 5 + Solidity 11。**不改 `SmartAccount` ABI/存储/验签**。
+- 仍 Open：链上不验证 ML-DSA（受信 `registryKey` 单点）；不证明 ETH 地址由 PQC 公钥确定性派生（派生依赖 PQC 私钥哈希）；`SmartAccount` 不强制 session 地址等于 `record.ethAddress`；根撤销不自动撤销已注册会话；链上 PQC 验签未实现。
+- 承接：链下服务注册 session 前强制调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress`；将 `recordHash` 锚定到 `AuditAnchor`；评估 registry 多签/治理；如需强制绑定或链上 ML-DSA 验签需协议变更确认与独立评审；对外表述必须保留“链上只认 EVM 地址、PQC 为链下根身份”的限制（INV-001/README/评估文档 §5.3 已注明）。
 
 ### GAP-004 — Solana 无链上硬约束 Program/PDA（Open，P1-4 已显式声明）
 

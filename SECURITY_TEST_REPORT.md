@@ -12,7 +12,7 @@
 | `aegis-guardrail-x402` | 30 | 35（P0-2 15 + P0-3 11 + P1-3 4 + 任务2 5） | 65 | 65 | 0 |
 | `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
-| `aegis-chain-eth` | 92 | 11（P1-3 5 + P1-5 2 + 任务3 4） | 103 | 103 | 0 |
+| `aegis-chain-eth` | 92 | 16（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5） | 108 | 108 | 0 |
 | `mcp-server` 审计/轮转子集 | 48 | 19（P1-5 14 + 任务3 5） | 67 | 67 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
 | `mcp-server` 全量 | 263 | 19（P1-5 14 + 任务3 5） | 282 | 282 | 0 |
@@ -22,6 +22,7 @@
 - **第五轮补跑（2026-12-30）**：下载 pinned solc 0.8.24 至 gitignored `contracts/solidity/bin/` 重建 `out/` artifact，并临时使用 Foundry v1.11.0 运行合约测试；基线 29 个陈旧 artifact 失败已全部消除（chain-eth 99/99、mcp-server 277/277、Solidity 97/97）。
 - **任务 2（2026-12-30）**：新增 SQLite 多实例共享预算账本 `createSqliteSpendLedger` + 5 个测试（含 2 个独立进程并发日额度/幂等）；root Node 全量更新为 **821/821 pass**。
 - **任务 3（2026-12-30）**：`ChainConnection` 7 个特权操作广播前审计（fail-closed）+ 生产审计配置 preflight + 9 个测试；root Node 全量更新为 **830/830 pass**（chain-eth 103、mcp-server 282）。
+- **任务 4（2026-12-30）**：PQC 根身份方案 B——独立 `RootIdentityRegistry` 合约 11 个测试 + `root-identity.js` 链下记录/验签 5 个测试；Solidity 全量 **108/108 pass**，root Node 全量 **835/835 pass**（chain-eth 108、mcp-server 282）。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -115,7 +116,7 @@ node scripts/check-guardrail-examples.mjs
 |---|---|---|
 | P1-1 威胁模型 | `SIGNER_SECURITY_MODEL` 标记父进程失陷为 `not-addressed`、`kmsBacked:false`；源码不再出现 "Addressed: Parent process fully compromised" | PASS（4/4） |
 | P1-1 防泄漏 | 密码/长 hex 脱敏；错误 init 不回显密码；失败时杀死 worker 不留孤儿 | PASS |
-| P1-2 PQC 身份 | 仅评估文档（未改协议）；`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
+| P1-2 PQC 身份（任务 4） | 链下 `RootIdentityRecord` ML-DSA 签名/验签（字段篡改/时间窗/supersedes/派生地址一致）5 用例；独立 `RootIdentityRegistry` 注册/轮换/撤销/权限/时间窗 11 用例；不改 `SmartAccount`；链上不验 ML-DSA、受信 `registryKey` | PASS（chain-eth `security-root-identity.test.js` 5/5 + Solidity `RootIdentityRegistryTest` 11/11）；诚实边界见评估文档 §5.3 |
 | P1-3 空白白名单 | guardrail-x402：未配置(requireScoping)拒绝、`[]`拒绝、`['*']`开放、显式白名单；chain-eth：缺失/空数组拒绝、`['*']`开放、显式白名单 | PASS（guardrail 4 + chain-eth 4） |
 | P1-3 Solidity | `_inList/_inAddressList` 空数组拒绝、字符串/地址维度 `*` 显式开放 | PASS（`WhitelistFailClosedTest` 3/3，全套合约 97/97） |
 | P1-4 EVM/Solana | `CHAIN_SECURITY_MODEL` 导出（eth hard / sol soft）+ 矩阵文档 | PASS（chain-sol 1 + chain-eth 1） |
@@ -143,9 +144,9 @@ node scripts/check-guardrail-examples.mjs
 
 ### 尚未覆盖的攻击项（后续轮次）
 
-- P1-2 根身份注册/轮换/撤销的实现与测试（本轮仅评估）。
-- P2 文档治理、五级状态体系统一。
-- 第五轮全量回归与六份最终报告补齐。
+- ~~P1-2 根身份注册/轮换/撤销的实现与测试（本轮仅评估）~~ → 任务 4 已补齐链下记录签名/验签与独立链上注册表测试；仍**未覆盖**：链上 ML-DSA 验签（未实现）、`SmartAccount` 强制 session 地址等于记录地址（需协议变更）、受信 `registryKey` 去信任化、Solana 链上 Program/PDA 约束。
+- ~~P2 文档治理、五级状态体系统一~~ → 已完成主体（见 `SECURITY_RESIDUAL_RISKS.md` §3）。
+- ~~第五轮全量回归与六份最终报告补齐~~ → 已完成。
 
 ## 5. 回归结果
 
@@ -154,14 +155,14 @@ packages/guardrail-ap2: tests 23, pass 23, fail 0
 packages/guardrail-x402: tests 65, pass 65, fail 0
 packages/agent-keys: tests 176, pass 176, fail 0
 packages/chain-sol: tests 7, pass 7, fail 0
-packages/chain-eth: tests 103, pass 103, fail 0
+packages/chain-eth: tests 108, pass 108, fail 0
 mcp-server audit/rotation subset: tests 78, pass 78, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + metrics-sprint7 11）
 mcp-server full: tests 282, pass 282, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 830, pass 830, fail 0
-contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 97, pass 97, fail 0
-  （AuditAnchor 7 + IntentVerifier 8 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
+root npm test 汇总: tests 835, pass 835, fail 0
+contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 108, pass 108, fail 0
+  （AuditAnchor 7 + IntentVerifier 8 + RootIdentityRegistry 11 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 ```
 
 ## 6. 约束确认

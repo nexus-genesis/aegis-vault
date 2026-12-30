@@ -51,6 +51,19 @@ import {
   payloadDigest,
   decodeRevert,
 } from './chain-connection.js';
+import {
+  ROOT_IDENTITY_SCHEME,
+  ROOT_IDENTITY_SCHEME_VERSION,
+  ROOT_IDENTITY_DERIVATION_VERSION,
+  ROOT_IDENTITY_PUBLIC_KEY_BYTES,
+  computeRootId,
+  canonicalRootIdentityPayload,
+  hashRootIdentityRecord,
+  createRootIdentityRecord,
+  verifyRootIdentityRecord,
+  verifyRootIdentityForAddress,
+  rootIdentityToRegistryArgs,
+} from './root-identity.js';
 
 export {
   CHAIN,
@@ -91,7 +104,18 @@ export {
   deploySmartAccount,
   intentToStruct,
   payloadDigest,
-  decodeRevert
+  decodeRevert,
+  ROOT_IDENTITY_SCHEME,
+  ROOT_IDENTITY_SCHEME_VERSION,
+  ROOT_IDENTITY_DERIVATION_VERSION,
+  ROOT_IDENTITY_PUBLIC_KEY_BYTES,
+  computeRootId,
+  canonicalRootIdentityPayload,
+  hashRootIdentityRecord,
+  createRootIdentityRecord,
+  verifyRootIdentityRecord,
+  verifyRootIdentityForAddress,
+  rootIdentityToRegistryArgs
 };
 
 export default {
@@ -120,5 +144,9 @@ export default {
   deploySmartAccount,
   intentToStruct,
   payloadDigest,
-  decodeRevert
+  decodeRevert,
+  createRootIdentityRecord,
+  verifyRootIdentityRecord,
+  hashRootIdentityRecord,
+  rootIdentityToRegistryArgs
 };

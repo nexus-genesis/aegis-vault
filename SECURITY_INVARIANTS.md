@@ -1,7 +1,7 @@
 # SECURITY_INVARIANTS
 
 版本：v1.5（Sprint 2 ~ 7 + 安全整改 P0/P1 校订）
-状态：**IMPLEMENTED + TESTED（Node 本地；非 SECURITY-REVIEWED / 非 PRODUCTION-READY）**（10 条不变量详情已落地；链上强制层已移植到 Solidity 合约，签名原像固化跨语言 canonical schema；Sprint 3/4 补齐「链下软策略（Policy Engine）+ Simulation 门禁 + 传输/消息安全」；Sprint 5 补齐 TLS/mTLS、policy 字段、strict fail-mode；Sprint 6 补齐分布式状态层；Sprint 7 补齐可观测/health/告警/deployment profile/preflight/secret-store；安全整改轮补齐 P0-1~P0-3、P1-1~P1-5 的修复与攻击测试。第五轮补跑：用 pinned solc 0.8.24 重建 artifact、Foundry v1.11.0 执行 97/97 合约测试通过（含 P1-3 白名单专项 3），Node 830/830 全绿（含任务 2 SQLite 多进程共享账本 5 测试、任务 3 ChainConnection 审计/生产 preflight 9 测试）；但外层独立安全评审仍未完成，详见 `SECURITY_FINAL_REPORT.md` / `SECURITY_RESIDUAL_RISKS.md`。）
+状态：**IMPLEMENTED + TESTED（Node 本地；非 SECURITY-REVIEWED / 非 PRODUCTION-READY）**（10 条不变量详情已落地；链上强制层已移植到 Solidity 合约，签名原像固化跨语言 canonical schema；Sprint 3/4 补齐「链下软策略（Policy Engine）+ Simulation 门禁 + 传输/消息安全」；Sprint 5 补齐 TLS/mTLS、policy 字段、strict fail-mode；Sprint 6 补齐分布式状态层；Sprint 7 补齐可观测/health/告警/deployment profile/preflight/secret-store；安全整改轮补齐 P0-1~P0-3、P1-1~P1-5 的修复与攻击测试。第五轮补跑：用 pinned solc 0.8.24 重建 artifact、Foundry v1.11.0 执行 97/97 合约测试通过（含 P1-3 白名单专项 3），Node 830/830 全绿；任务 2~4 补齐 SQLite 多进程共享账本（5 测试）、ChainConnection 广播前审计/生产 preflight（9 测试）与方案 B PQC 根身份记录/独立注册表（Node 5 + Solidity 11）；当前 Solidity 108/108、Node 835/835 全绿。但外层独立安全评审仍未完成，详见 `SECURITY_FINAL_REPORT.md` / `SECURITY_RESIDUAL_RISKS.md`。）
 上游：`AI agent 链上交易技术白皮书.txt`（Security Baseline v1.0）
 适用：aegis-vault / agent-sdk / chain-* / mcp-server 及 Smart Account（Solidity）、Remote Signer、Policy Engine、Simulation Policy、Transport/Message Security 实现
 
@@ -22,7 +22,7 @@
 | `SECURITY-REVIEWED` | 通过独立安全评审/外部审计（当前未达到） |
 | `PRODUCTION-READY` | 完成生产部署、密钥托管、监控/演练与评审（当前未达到） |
 
-> **历史标注映射：** 本文件正文中沿用的旧三级标签（`Specified` / `Implemented` / `Verified`）等价映射为 `SPECIFIED` / `IMPLEMENTED` / `TESTED`。未特别说明时，`Implemented/Verified` **不表示** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`；P1-3 Solidity 白名单改动为 `IMPLEMENTED + TESTED`（97/97 合约测试通过）；P1-2 PQC 根身份方案为 `SPECIFIED`（仅评估）。当前状态依据见 [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md) 与 [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)。
+> **历史标注映射：** 本文件正文中沿用的旧三级标签（`Specified` / `Implemented` / `Verified`）等价映射为 `SPECIFIED` / `IMPLEMENTED` / `TESTED`。未特别说明时，`Implemented/Verified` **不表示** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`；P1-3 Solidity 白名单改动为 `IMPLEMENTED + TESTED`（108/108 合约测试通过）；P1-2 PQC 根身份方案为 `IMPLEMENTED + TESTED`（方案 B：链下 PQC 记录签名/验签 + 独立链上 `RootIdentityRegistry` 注册/轮换/撤销；链上不验证 ML-DSA、受信 `registryKey`、不证明公钥确定性派生、`SmartAccount` 未强制绑定）。当前状态依据见 [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md) 与 [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)。
 
 > 写进 SECURITY_ARCHITECTURE.md ≠ 已经实现；代码实现 ≠ 已经验证；本地测试通过 ≠ 可上生产。
 
@@ -60,6 +60,7 @@ Sprint 2 把"Smart Account 链上强制"从 JS 语义原型推进为**真 Solidi
 - **签名格式**：`signIntentDigest` / `verifyIntentDigest`（`packages/chain-eth/src/canonical.js`）为**纯 secp256k1 `(r||s||v)` over digest**（`\x19\x01` 已含在 digest 内，无额外 EIP-191 前缀）、低 S（EIP-2，拒绝可塑性），与合约 `_recover` 逐位一致。
 - **链上身份边界（不得误读为"PQC 派生即链上认证"）**：链上验证的只是"签名恢复出的地址 == `registerSession` 时 owner 登记的 `agentEvmAddress`"。合约对 `agentEvmAddress` **仅做非零检查**（`SmartAccount.sol` 的 `registerSession`），**不校验**该地址是否由 PQC 根密钥派生。`deriveEthWalletFromPQC` 把 PQC 根映射到 EVM 地址是**链下约定**，不是链上可验证事实；真正的链上授权来自 owner 主动登记该地址。链上目前只做 secp256k1 `ecrecover`，**不做 PQC 验签**（可插拔验签器升级路径见 §4.3）。
 - **JS 侧会话方案分派（PHASE 2/3）**：`registerSession` 记录 `signatureScheme`。显式 `ml-dsa-44` → 走 PQC 验签；显式 `ecdsa-secp256k1` → 走 EVM 摘要验签；单凭据按凭据推断；两者凭据都提供时**必须显式指定**方案，未指定则拒绝注册（D3 已强制化，消除 EVM 静默优先）。未知方案一律 fail-closed 拒绝注册与执行。
+- **PQC 根身份记录（任务 4 / 方案 B）**：`packages/chain-eth/src/root-identity.js` 生成/校验 `RootIdentityRecord`——`rootId = keccak256("aegis-root-identity|scheme|schemeVersion|" || pqcPublicKey)`，`recordHash = keccak256(键排序规范化载荷)`（含 `derivationVersion`、`ethAddress`、`solAddress`、`issuedAt`、`expiresAt`、`supersedes`、PQC 公钥/方案），由 ML-DSA 根私钥签名并在链下验签（未知 scheme/derivationVersion fail-closed，时间窗可检）。独立合约 `RootIdentityRegistry.sol` 由 `registryKey` 维护注册/轮换/撤销状态机与 `isRootActive` 时间窗，**不修改 `SmartAccount`**；链上只存 `recordHash` 承诺、**不验证 ML-DSA 签名**，也不证明 `ethAddress` 由 PQC 公钥确定性派生（现有 ETH 派生以 PQC 私钥哈希为种子）；`SmartAccount` 不自动强制 session 地址等于 `record.ethAddress`，根撤销不替代 `revokeSession`。测试：`security-root-identity.test.js` 5 + `RootIdentityRegistry.t.sol` 11。
 - **命名口径**：代码中的 `Dilithium2` 与方案 id `ml-dsa-44` 指**同一** FIPS 204 参数集（pk 1312B / sk 2560B / sig 2420B）；前者是历史命名，后者是标准名。任何"两者是不同算法"的表述均为错误。
 - **跨语言 golden vector 对照**：同一固定 fixture（私钥 `0x11…11`、`sessionId=0xab…ab`、amount=100、nonce=1 等）+ 固定 domain（chainId=8453、verifyingContract=`0x1111…1111`）在 JS（`packages/chain-eth/test/canonical.test.js` 的 `GOLDEN_STRUCT_HASH`/`GOLDEN_DOMAIN_SEPARATOR`/`GOLDEN_DIGEST`/`GOLDEN_SIG`）与 Solidity（`contracts/solidity/test/SmartAccount.t.sol` 同名常量）两侧各钉一份——structHash、domainSeparator、digest 与 65 字节签名两端一致（已测：`test_golden_hashIntent_matches_js_digest` / `test_golden_signature_executes` / `test_golden_sig_recovers_to_golden_addr`）。
 
