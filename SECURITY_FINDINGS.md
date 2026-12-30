@@ -366,13 +366,13 @@
 
 - **测试结果**
   - `mcp-server` 审计/轮转相关：**73 tests，73 pass，0 fail**。
-  - `packages/chain-eth`：**99 tests，91 pass，8 fail**（8 个均为基线陈旧 `SmartAccount.json` artifact 导致的 `InvalidSignature`，无新增失败；新增 2 个审计钩子用例通过）。
-  - `mcp-server` 全量：277 tests（含新增 14），失败仅剩 21 个基线陈旧 artifact 用例（此前 23 个中含 2 个轮转回归，已修复为通过）。
+  - `packages/chain-eth`：**103 tests，103 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4；重建 artifact 后基线失败消除）。
+  - `mcp-server` 全量：**282 tests，282 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5）。
 
 - **残余风险**
   - 多实例锁依赖共享文件系统原子 `mkdir`；不保证 NFS/对象存储等弱一致语义下的正确性，且串行写会限制吞吐；更适合作为单机/共享卷参考实现，生产建议改为集中式 append-only 存储（DB/Redis/日志服务）适配器。
   - 本地 `.checkpoint` 与审计文件同目录，拥有目录写权限的攻击者可同时删除/改写二者；真正防截断仍需外部锚定（`AuditAnchor.sol` 服务默认关闭需显式开启）或集中收集器持久化游标（`stale` 检测）。
   - `strictTail` 需由部署方在“关闭轮转/保留完整历史”时开启；默认开启会与 `AUDIT_LOG_MAX_BYTES` 轮转冲突。
   - `AUDIT_REQUIRE_DURABLE=1` 默认未开启；未设 `AUDIT_LOG_FILE` 时默认仍只写内存+stderr（向后兼容），生产必须显式配置。
-  - `mcp-server` 当前未暴露 revoke/freeze MCP 工具；`SmartAccount` 内存模型已接审计钩子，但 `ChainConnection` 链上广播路径尚未接入审计 sink，需后续统一。
+  - `mcp-server` 当前未暴露 revoke/freeze MCP 工具。**任务 3 补充**：`ChainConnection` 7 个链上特权操作（register/revoke/pause/resume/freeze/unfreeze/emergencyReduceLimit）已改为广播前写审计（sink 抛错/返回 ok:false 即拒绝广播，fail-closed），`server.js` 恢复的连接已注入 `recordAudit`；生产启动增加 `assertAuditProductionReady`（`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 缺项拒绝启动）。
   - `AUDIT_CHECKPOINT_WRITE_FAILED` 发生时事件已持久化（`persisted:true`），调用方会收到错误但文件已包含该记录；需按错误详情与重试幂等键处理。

@@ -9,7 +9,7 @@
 
 - 本仓库当前最高只达到 **TESTED（Node 本地 + Solidity 本地）**；**尚未**达到 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
 - Solidity 已用 pinned solc 0.8.24 编译、Foundry v1.11.0 执行 **97/97 测试通过**（含 P1-3 白名单专项 3 个）；工具链未全局安装/未提交，CI 需固定版本。
-- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **816/816 pass**。
+- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **830/830 pass**。
 
 ## 模块状态
 
@@ -18,13 +18,13 @@
 | PQC 密钥 / 托管 / takeover | `packages/agent-keys`（`aegis-vault`） | `src/pqc.js`、`src/signer.js`、`src/takeover.js` | `test/*.test.js`（176 tests / 176 pass） | **TESTED**（父进程完全失陷为 NOT ADDRESSED，见残余风险） |
 | CLI / 本地 MCP | `packages/agent-keys-cli`、`agent-keys-mcp` | `src/*` | 无 `test` 脚本 | **IMPLEMENTED**（未测试） |
 | Agent SDK | `packages/agent-sdk` | `src/*` | `test/*.test.js`（108 / 108） | **TESTED** |
-| EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`contracts/solidity/src/SmartAccount.sol` | `test/*.test.js`（99 / 99）；`forge test`（97 / 97） | JS + Solidity 均 **TESTED** |
+| EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`contracts/solidity/src/SmartAccount.sol` | `test/*.test.js`（103 / 103）；`forge test`（97 / 97） | JS + Solidity 均 **TESTED**（ChainConnection 特权操作先审计后广播） |
 | Solana / 多链适配 | `packages/chain-sol`、`chain-adapters` | `src/sol.js`、`src/*` | 7 / 7、17 / 17 | **TESTED**（Solana 仅链下软约束，`CHAIN_SECURITY_MODEL` 已声明） |
 | x402 支付护栏（P0-2/P0-3/P1-3） | `packages/guardrail-x402` | `src/index.js` | `test/*.test.js`（65 / 65） | **TESTED**（同机多进程可用 SQLite 共享账本；跨主机需 Redis/DB 适配器） |
 | AP2 证据绑定（P0-1） | `packages/guardrail-ap2` | `src/index.js` | 23 / 23 | **TESTED** |
 | Spend Mandate | `packages/guardrail-mandate` | `src/index.js` | 28 / 28 | **TESTED** |
 | ERC-8004 / 支付扫描 | `packages/registry-8004`、`agent-payment-scan` | `src/*` | 15 / 15、6 / 6 | **TESTED** |
-| MCP 服务 / 审计完整性（P1-5） | `mcp-server`（`aegis-agent-mcp`） | `src/server.js`、`src/audit-log.js`、`src/audit-anchor.js`、`src/audit-collector.js` | `test/*.test.js`（277 / 277；审计/轮转子集 73 / 73） | **TESTED**（锚定默认关闭、`AUDIT_REQUIRE_DURABLE` 默认关、链上撤销审计未接线） |
+| MCP 服务 / 审计完整性（P1-5） | `mcp-server`（`aegis-agent-mcp`） | `src/server.js`、`src/audit-log.js`、`src/audit-anchor.js`、`src/audit-collector.js` | `test/*.test.js`（282 / 282；审计/轮转子集 73 / 73） | **TESTED**（生产启动 preflight 已强制审计配置；锚定服务生产部署/密钥托管仍需配置） |
 
 ## 安全整改状态
 
@@ -35,7 +35,7 @@
   - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
   - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
   - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
-- 全量回归：Node **821 / 821 pass**；Solidity **97 / 97 pass**；`test:guardrail-examples` 6/6 pass。
+- 全量回归：Node **830 / 830 pass**；Solidity **97 / 97 pass**；`test:guardrail-examples` 6/6 pass。
 
 ## Known open gaps
 
@@ -45,5 +45,5 @@
 - PQC 根身份链上注册/轮换/撤销未实现（仅评估文档 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`）。
 - ~~Solidity 白名单改动未编译验证；94 个合约测试未执行~~ → 已解决（97/97 pass，含 P1-3 专项 3）。
 - Solana 无链上 Program/PDA 强制约束。
-- 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；跨主机共享预算存储（Redis/DB）与多实例审计集中存储、生产审计锚定与 `AUDIT_REQUIRE_DURABLE` 配置未完成。
+- 同机多进程预算账本已由 `createSqliteSpendLedger` 覆盖；ChainConnection 链上特权操作审计与生产审计配置 preflight 已完成；跨主机共享预算存储（Redis/DB）、多实例审计集中存储、生产锚定部署/密钥托管与 `mcp-server` revoke/freeze MCP 工具入口未完成。
 - 外部独立安全评审（Phase 2 audit）尚未完成报告；不得将当前状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

@@ -12,15 +12,16 @@
 | `aegis-guardrail-x402` | 30 | 35（P0-2 15 + P0-3 11 + P1-3 4 + 任务2 5） | 65 | 65 | 0 |
 | `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
-| `aegis-chain-eth` | 92 | 7（P1-3 5 + P1-5 2） | 99 | 99 | 0 |
-| `mcp-server` 审计/轮转子集 | 48 | 14（P1-5） | 62 | 62 | 0 |
+| `aegis-chain-eth` | 92 | 11（P1-3 5 + P1-5 2 + 任务3 4） | 103 | 103 | 0 |
+| `mcp-server` 审计/轮转子集 | 48 | 19（P1-5 14 + 任务3 5） | 67 | 67 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
-| `mcp-server` 全量 | 263 | 14（P1-5） | 277 | 277 | 0 |
+| `mcp-server` 全量 | 263 | 19（P1-5 14 + 任务3 5） | 282 | 282 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
 - **第五轮补跑（2026-12-30）**：下载 pinned solc 0.8.24 至 gitignored `contracts/solidity/bin/` 重建 `out/` artifact，并临时使用 Foundry v1.11.0 运行合约测试；基线 29 个陈旧 artifact 失败已全部消除（chain-eth 99/99、mcp-server 277/277、Solidity 97/97）。
 - **任务 2（2026-12-30）**：新增 SQLite 多实例共享预算账本 `createSqliteSpendLedger` + 5 个测试（含 2 个独立进程并发日额度/幂等）；root Node 全量更新为 **821/821 pass**。
+- **任务 3（2026-12-30）**：`ChainConnection` 7 个特权操作广播前审计（fail-closed）+ 生产审计配置 preflight + 9 个测试；root Node 全量更新为 **830/830 pass**（chain-eth 103、mcp-server 282）。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -103,6 +104,8 @@ node scripts/check-guardrail-examples.mjs
 | 超时预占（TTL 过期）被回收为 EXPIRED，不长期占额度 | PASS |
 | 文件账本重启后已消费仍计入日额度 | PASS（60 已消费，重启后 60 被拒、40 通过） |
 | 多实例共享 SQLite 账本（任务 2） | `security-shared-ledger.test.js` 5 用例：状态机/TTL、2 进程并发 5×300(max=1000) 仅 3 笔成功、跨进程幂等、跨进程 settle、guardrail 注入共享账本 | PASS（5/5，重复运行 3 次不抖动） |
+| ChainConnection 广播前审计（任务 3） | `security-broadcast-audit.test.js` 4 用例：7 个特权操作审计先于广播、sink 抛错/返回 ok:false 拒绝广播、未注入 audit 兼容与透传 | PASS（4/4） |
+| 生产审计配置 preflight（任务 3） | `audit-production-config.test.js` 5 用例：缺项枚举、合法通过、非法 interval/contract/artifact、assert 抛错、server 严格启动拒绝 | PASS（5/5） |
 | 跨日规则：UTC 00:00 重置，非本地午夜 | PASS |
 | `withGuardrail` 成功后 PENDING→SETTLED，失败后 FAILED 且不计 spent | PASS |
 
@@ -151,12 +154,12 @@ packages/guardrail-ap2: tests 23, pass 23, fail 0
 packages/guardrail-x402: tests 65, pass 65, fail 0
 packages/agent-keys: tests 176, pass 176, fail 0
 packages/chain-sol: tests 7, pass 7, fail 0
-packages/chain-eth: tests 99, pass 99, fail 0
-mcp-server audit/rotation subset: tests 73, pass 73, fail 0
-  （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + metrics-sprint7 11）
-mcp-server full: tests 277, pass 277, fail 0
+packages/chain-eth: tests 103, pass 103, fail 0
+mcp-server audit/rotation subset: tests 78, pass 78, fail 0
+  （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + metrics-sprint7 11）
+mcp-server full: tests 282, pass 282, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 821, pass 821, fail 0
+root npm test 汇总: tests 830, pass 830, fail 0
 contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 97, pass 97, fail 0
   （AuditAnchor 7 + IntentVerifier 8 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 ```

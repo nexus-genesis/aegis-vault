@@ -66,6 +66,7 @@ import {
   recordAudit,
   listAudit,
   assertAuditWritable,
+  assertAuditProductionReady,
   __resetAuditForTest,
 } from './audit-log.js';
 import {
@@ -513,7 +514,12 @@ async function restoreSmartAccounts({ provider, abi, cfg }) {
   for (const rec of state.accounts) {
     if (!rec.accountId || !rec.contractAddress) continue;
     if (smartAccounts.has(rec.accountId)) continue;
-    const conn = createChainConnection({ provider, address: rec.contractAddress, abi });
+    const conn = createChainConnection({
+      provider,
+      address: rec.contractAddress,
+      abi,
+      audit: (event) => recordAudit(event),
+    });
     const sessions = new Map();
     for (const s of (rec.sessions || [])) {
       if (s.sessionId) sessions.set(s.sessionId, s);
@@ -2037,6 +2043,12 @@ export function createServer() {
   // handler 前加载 + 校验 +（默认）注入 process.env。未配置 → no-op，行为与基线
   // 完全一致。fail-closed：缺必填 → 抛错拒绝启动。
   loadDeploymentProfile();
+
+  // P1-5 任务 3：生产环境审计配置必须闭环（持久化 + fail-closed + 外部/链上锚定）。
+  // 缺项直接拒绝启动，不静默以“仅 stderr/内存审计”运行。
+  if (process.env.NODE_ENV === 'production' || process.env.AUDIT_PRODUCTION_STRICT === '1') {
+    assertAuditProductionReady();
+  }
 
   const server = new Server(
     { name: 'aegis-agent-mcp', version: process.env.MCP_VERSION || '0.3.0' },

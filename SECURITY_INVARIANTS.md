@@ -1,7 +1,7 @@
 # SECURITY_INVARIANTS
 
 版本：v1.5（Sprint 2 ~ 7 + 安全整改 P0/P1 校订）
-状态：**IMPLEMENTED + TESTED（Node 本地；非 SECURITY-REVIEWED / 非 PRODUCTION-READY）**（10 条不变量详情已落地；链上强制层已移植到 Solidity 合约，签名原像固化跨语言 canonical schema；Sprint 3/4 补齐「链下软策略（Policy Engine）+ Simulation 门禁 + 传输/消息安全」；Sprint 5 补齐 TLS/mTLS、policy 字段、strict fail-mode；Sprint 6 补齐分布式状态层；Sprint 7 补齐可观测/health/告警/deployment profile/preflight/secret-store；安全整改轮补齐 P0-1~P0-3、P1-1~P1-5 的修复与攻击测试。第五轮补跑：用 pinned solc 0.8.24 重建 artifact、Foundry v1.11.0 执行 97/97 合约测试通过（含 P1-3 白名单专项 3），Node 821/821 全绿（含任务 2 SQLite 多进程共享账本 5 测试）；但外层独立安全评审仍未完成，详见 `SECURITY_FINAL_REPORT.md` / `SECURITY_RESIDUAL_RISKS.md`。）
+状态：**IMPLEMENTED + TESTED（Node 本地；非 SECURITY-REVIEWED / 非 PRODUCTION-READY）**（10 条不变量详情已落地；链上强制层已移植到 Solidity 合约，签名原像固化跨语言 canonical schema；Sprint 3/4 补齐「链下软策略（Policy Engine）+ Simulation 门禁 + 传输/消息安全」；Sprint 5 补齐 TLS/mTLS、policy 字段、strict fail-mode；Sprint 6 补齐分布式状态层；Sprint 7 补齐可观测/health/告警/deployment profile/preflight/secret-store；安全整改轮补齐 P0-1~P0-3、P1-1~P1-5 的修复与攻击测试。第五轮补跑：用 pinned solc 0.8.24 重建 artifact、Foundry v1.11.0 执行 97/97 合约测试通过（含 P1-3 白名单专项 3），Node 830/830 全绿（含任务 2 SQLite 多进程共享账本 5 测试、任务 3 ChainConnection 审计/生产 preflight 9 测试）；但外层独立安全评审仍未完成，详见 `SECURITY_FINAL_REPORT.md` / `SECURITY_RESIDUAL_RISKS.md`。）
 上游：`AI agent 链上交易技术白皮书.txt`（Security Baseline v1.0）
 适用：aegis-vault / agent-sdk / chain-* / mcp-server 及 Smart Account（Solidity）、Remote Signer、Policy Engine、Simulation Policy、Transport/Message Security 实现
 

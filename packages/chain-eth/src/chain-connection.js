@@ -179,10 +179,50 @@ export class ChainConnection {
    * @param {object} opts
    * @param {ethers.Contract} opts.contract - ethers Contract (abi + address + signer)
    * @param {string} opts.address - contract address
+   * @param {Function} [opts.audit] - P1-5 审计 sink：特权操作广播前调用
+   *   `audit(event)`；抛错或返回 `{ ok:false }` 时拒绝广播（fail-closed）。
+   *   未配置时保留旧行为（生产必须由 server/调用方注入）。
    */
-  constructor({ contract, address }) {
+  constructor({ contract, address, audit = null }) {
     this.contract = contract;
     this.address = address;
+    this.audit = typeof audit === 'function' ? audit : null;
+  }
+
+  /**
+   * P1-5 任务 3：特权操作广播前写审计。审计失败/缺失 sink 时不抛到外层，
+   * 而是返回统一失败对象，让调用方在产生任何链上副作用前停止。
+   * @param {string} op
+   * @param {object} details
+   * @returns {Promise<{ok:false, errorName:string, code:string, reason:string}|null>}
+   */
+  async _auditBeforeBroadcast(op, details = {}) {
+    if (!this.audit) return null;
+    const event = {
+      tool: 'chain_connection',
+      eventType: details.eventType ?? `account.${op}`,
+      op,
+      accountId: this.address ?? null,
+      authorizationId: details.sessionId ?? details.authorizationId ?? null,
+      agentId: details.agentId ?? null,
+      txId: null,
+      ...details,
+    };
+    try {
+      const result = await this.audit(event);
+      if (result === false || (result && typeof result === 'object' && result.ok === false)) {
+        throw new Error(result?.reason || 'audit sink rejected event');
+      }
+      return null;
+    } catch (err) {
+      return {
+        ok: false,
+        errorName: 'AuditWriteFailed',
+        code: 'AUDIT_WRITE_FAILED',
+        reason: `audit write failed before ${op}; broadcast refused (fail-closed): ${err?.message || err}`,
+        sessionId: details.sessionId,
+      };
+    }
   }
 
   // ── Read views ─────────────────────────────────────────────────────────
@@ -287,6 +327,14 @@ export class ChainConnection {
     }
     const w = whitelist || {};
     const arr = (k) => (w[k] === undefined || w[k] === null ? [] : Array.isArray(w[k]) ? w[k] : [w[k]]);
+    const auditFail = await this._auditBeforeBroadcast('registerSession', {
+      eventType: 'session.register',
+      sessionId,
+      agentId,
+      maxPerTx: String(maxPerTx),
+      maxDaily: String(maxDaily),
+    });
+    if (auditFail) return auditFail;
     const runner = signer ?? this.contract.runner;
     try {
       const tx = await this.contract
@@ -317,6 +365,10 @@ export class ChainConnection {
    * @returns {Promise<{ok: true, txHash, receipt, sessionId} | {ok:false,...}>}
    */
   async revokeSession({ sessionId, signer } = {}) {
+    const auditFail = await this._auditBeforeBroadcast('revokeSession', {
+      eventType: 'session.revoke', sessionId,
+    });
+    if (auditFail) return auditFail;
     try {
       const tx = await this.contract.connect(signer ?? this.contract.runner).revokeSession(sessionId);
       const receipt = await tx.wait();
@@ -331,6 +383,8 @@ export class ChainConnection {
    * @returns {Promise<{ok: true, txHash, receipt} | {ok:false,...}>}
    */
   async pause({ signer } = {}) {
+    const auditFail = await this._auditBeforeBroadcast('pause', { eventType: 'account.pause' });
+    if (auditFail) return auditFail;
     try {
       const tx = await this.contract.connect(signer ?? this.contract.runner).pause();
       const receipt = await tx.wait();
@@ -345,6 +399,8 @@ export class ChainConnection {
    * @returns {Promise<{ok: true, txHash, receipt} | {ok:false,...}>}
    */
   async resume({ signer } = {}) {
+    const auditFail = await this._auditBeforeBroadcast('resume', { eventType: 'account.resume' });
+    if (auditFail) return auditFail;
     try {
       const tx = await this.contract.connect(signer ?? this.contract.runner).resume();
       const receipt = await tx.wait();
@@ -359,6 +415,8 @@ export class ChainConnection {
    * @returns {Promise<{ok: true, txHash, receipt} | {ok:false,...}>}
    */
   async freeze({ signer } = {}) {
+    const auditFail = await this._auditBeforeBroadcast('freeze', { eventType: 'account.freeze' });
+    if (auditFail) return auditFail;
     try {
       const tx = await this.contract.connect(signer ?? this.contract.runner).freeze();
       const receipt = await tx.wait();
@@ -373,6 +431,8 @@ export class ChainConnection {
    * @returns {Promise<{ok: true, txHash, receipt} | {ok:false,...}>}
    */
   async unfreeze({ signer } = {}) {
+    const auditFail = await this._auditBeforeBroadcast('unfreeze', { eventType: 'account.unfreeze' });
+    if (auditFail) return auditFail;
     try {
       const tx = await this.contract.connect(signer ?? this.contract.runner).unfreeze();
       const receipt = await tx.wait();
@@ -388,6 +448,13 @@ export class ChainConnection {
    * @returns {Promise<{ok: true, txHash, receipt, sessionId} | {ok:false,...}>}
    */
   async emergencyReduceLimit({ sessionId, maxPerTx, maxDaily, signer } = {}) {
+    const auditFail = await this._auditBeforeBroadcast('emergencyReduceLimit', {
+      eventType: 'session.limit.reduce',
+      sessionId,
+      maxPerTx: String(maxPerTx ?? 0),
+      maxDaily: String(maxDaily ?? 0),
+    });
+    if (auditFail) return auditFail;
     try {
       const tx = await this.contract
         .connect(signer ?? this.contract.runner)
@@ -560,7 +627,7 @@ export function createChainProvider(url) {
  * @returns {Promise<{ok: true, address, connection: ChainConnection, receipt, txHash} | {ok:false,...}>}
  */
 export async function deploySmartAccount({
-  provider, signer, abi, bytecode, owner, emergencyKey, accountMaxDaily = 1_000_000,
+  provider, signer, abi, bytecode, owner, emergencyKey, accountMaxDaily = 1_000_000, audit = null,
 } = {}) {
   const signerWithProvider = provider
     ? signer.connect(typeof provider === 'string' ? createChainProvider(provider) : provider)
@@ -573,7 +640,7 @@ export async function deploySmartAccount({
     return {
       ok: true,
       address,
-      connection: new ChainConnection({ contract, address }),
+      connection: new ChainConnection({ contract, address, audit }),
       receipt,
       txHash: contract.deploymentTransaction().hash,
     };
@@ -594,10 +661,10 @@ export async function deploySmartAccount({
  * @param {ethers.Signer} [opts.signer] - privileged broadcaster (owner/emergency)
  * @returns {ChainConnection}
  */
-export function createChainConnection({ provider, address, abi, signer } = {}) {
+export function createChainConnection({ provider, address, abi, signer, audit = null } = {}) {
   const rpc = typeof provider === 'string' ? createChainProvider(provider) : provider;
   const contract = signer ? new Contract(address, abi, signer.connect(rpc)) : new Contract(address, abi, rpc);
-  return new ChainConnection({ contract, address });
+  return new ChainConnection({ contract, address, audit });
 }
 
 export default {

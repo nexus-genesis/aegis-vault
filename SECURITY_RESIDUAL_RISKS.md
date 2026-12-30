@@ -28,8 +28,8 @@
 | R-P1-5-LOCK | 多实例写锁依赖共享文件系统原子 `mkdir` | NFS/弱一致存储或高并发下可能锁失效/吞吐不足；锁超时 10s、陈旧锁 30s 回收 | 参考实现，非分布式锁 | 生产改用集中式 append-only 存储（DB/日志服务）适配器；对锁超时/陈旧锁设置告警 |
 | R-P1-5-CHECKPOINT | 本地 `.checkpoint` 与审计文件同目录 | 拥有目录写权限的攻击者可同时删除/篡改二者，从而规避本地截断检测 | 本地辅助检测 | 必须显式开启 `AuditAnchor.sol` 外部锚定，或集中收集器持久化游标（`stale` 检测）；`strictTail` 在关闭轮转/完整保留时启用 |
 | R-P1-5-ANCHOR | 链上锚定服务默认关闭；`anchoringKey` 托管需与 relayer 隔离 | 未开启则链上无锚；攻陷 server 可重写并再锚 | 代码已实现 gate/拒绝坏链/重启对齐，但未部署 | 生产开启 `AUDIT_ANCHOR_INTERVAL_MS` 与独立 `AUDIT_ANCHOR_CONTRACT`；审计锚定密钥单独托管/权限隔离；定期复核 `verifyAuditAgainstAnchors` |
-| R-P1-5-DURABLE | `AUDIT_REQUIRE_DURABLE=1` 默认关闭；未设 `AUDIT_LOG_FILE` 时仍只写内存+stderr | 生产若未配置，进程崩溃可能丢失审计且关键操作仍放行 | 向后兼容默认 | 生产部署强制 `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1`，并纳入发布 preflight/健康检查 |
-| R-P1-5-REVOKE | `mcp-server` 未暴露 revoke/freeze MCP 工具；`ChainConnection` 链上广播路径尚未接审计 sink | 内存 `SmartAccount` 已 fail-closed 审计，但链上实际广播的撤销/冻结未自动入审计 | 部分实现 | 统一 `ChainConnection` 与 `audit-log` 接线；所有特权操作入口强制先审计后广播（或同事务 outbox） |
+| R-P1-5-DURABLE | `AUDIT_REQUIRE_DURABLE=1` 默认关闭（非 production 兼容）；`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 时已强制审计配置完整 | 生产若绕过 NODE_ENV 且未设 strict，仍可能以非持久模式运行；运维仍需显式配置 | **生产 preflight 已实现 + TESTED**（`assertAuditProductionReady`，缺项拒绝启动）；默认仍为非生产宽容模式 | 生产部署强制 `NODE_ENV=production`（或 `AUDIT_PRODUCTION_STRICT=1`）+ `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1` + 锚定参数，并纳入发布 preflight/健康检查 |
+| R-P1-5-REVOKE | `mcp-server` 未暴露 revoke/freeze MCP 工具；`ChainConnection` 链上广播路径**已接审计 sink** | 链上 `ChainConnection` 特权操作广播前已 fail-closed 写审计；但 `mcp-server` 尚无 revoke/freeze MCP 工具入口，运维需通过 SDK/脚本调用连接 | **链上广播审计已实现 + TESTED**；MCP 工具入口未新增（不扩展功能边界） | 所有特权操作统一走已注入 audit 的 `ChainConnection`；若后续开放 MCP revoke/freeze 工具，必须复用同一审计包装 |
 | R-P1-5-CPFAIL | `AUDIT_CHECKPOINT_WRITE_FAILED` 时事件已追加成功 | 调用方收到审计错误但事件已持久化，可能重试产生重复 | 错误详情带 `persisted:true`，可用显式 `eventId` 幂等 | 调用方使用稳定 `eventId` 并处理 `AUDIT_DUPLICATE_EVENT`；考虑将 checkpoint 与审计追加纳入同一原子事务/外部存储 |
 
 ## 3. 文档治理 / 流程缺口（P2）
@@ -50,6 +50,6 @@
 
 ## 5. 风险等级汇总
 
-- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana 无链上强制）、R-P1-5-DURABLE/ANCHOR（审计持久化与外部锚定需生产配置）、R-P0-3 的跨主机共享存储适配、外部独立评审未完成。Solidity 白名单验证、29 个基线失败与同机多进程共享账本已关闭/缓解。
+- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana 无链上强制）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P0-3 的跨主机共享存储适配、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线与生产审计配置 preflight 已关闭/缓解。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

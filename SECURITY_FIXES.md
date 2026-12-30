@@ -26,7 +26,7 @@
 | P1-2 | PQC 根身份与链上地址绑定不足 | **SPECIFIED/评估交付**（未改协议） | `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1） |
-| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`chain-eth/test/security-audit-hook.test.js`（2） |
+| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
 
 ## 2. 逐项修改前后
 
@@ -97,12 +97,23 @@
   - 多实例：`mkdir` 原子目录锁（含超时/陈旧锁清理）+ 锁内重读文件尾续链。
   - checkpoint sidecar `${file}.checkpoint` + `verifyAuditIntegrity` 跨 `.1`/当前卷校验 hash/prevHash/seq/eventId 并比对 checkpoint/expected tail/count，检测修改、中间/尾部删除、插入、重排、序号乱序、重复事件；legacy `verifyAuditHashChain` 尾部删除语义不变；`verifyAuditAgainstAnchors({strictTail})` 支持严格截断告警。
   - `server.js` 所有 `recordAudit` 补齐 `eventType/agentId/authorizationId/txId`；`SmartAccount` 增加可选审计钩子，`registerSession/revokeSession/pause/resume/freeze/unfreeze/emergencyReduceLimit` 在状态变更前写审计，钩子抛错则操作不生效。
-- **测试**：新增 14 个 `mcp-server` 用例 + 2 个 `chain-eth` 用例；审计/轮转子集 73/73 pass；全量 `mcp-server` 277/256/21（21 为基线 artifact 失败，无新增）。
+- **测试**：新增 14 个 `mcp-server` 用例 + 2 个 `chain-eth` 用例；审计/轮转子集 73/73 pass；重建 artifact 后全量 `mcp-server` 277/277 pass。
+
+#### 任务 3 补充：审计生产链路闭环
+
+- **修改前**：`ChainConnection` 链上 `registerSession/revokeSession/pause/resume/freeze/unfreeze/emergencyReduceLimit` 直接广播，没有审计 sink；生产环境缺少审计配置强制检查（未设 `AUDIT_LOG_FILE`/`AUDIT_REQUIRE_DURABLE`/锚定参数仍可启动）。
+- **修改后**：
+  - `ChainConnection` 构造函数与 `createChainConnection/deploySmartAccount` 支持可选 `audit` 回调；7 个特权操作在广播前调用 `_auditBeforeBroadcast()`，事件包含 `tool:'chain_connection'`、`eventType`（`session.register/revoke`、`account.pause/resume/freeze/unfreeze`、`session.limit.reduce`）、`accountId`、`authorizationId/sessionId`、`agentId`、`txId:null`。
+  - 审计 sink 抛错或返回 `{ok:false}` 时返回 `{ok:false, code:'AUDIT_WRITE_FAILED', errorName:'AuditWriteFailed', reason}`，**不调用合约广播**（fail-closed）；未注入 audit 时保留旧行为。
+  - `server.js` 恢复账户的连接注入 `audit: (event) => recordAudit(event)`，链上特权广播写入统一 hash-chain 审计日志。
+  - `audit-log.js` 新增 `auditProductionConfigErrors` / `assertAuditProductionReady`：校验 `AUDIT_LOG_FILE`、`AUDIT_REQUIRE_DURABLE=1`、正整数 `AUDIT_ANCHOR_INTERVAL_MS`、合法 `AUDIT_ANCHOR_CONTRACT`、`AuditAnchor` artifact 存在。
+  - `server.js` 启动时若 `NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1`，调用 `assertAuditProductionReady()`，缺项抛 `AUDIT_PRODUCTION_CONFIG_INVALID` 拒绝启动。
+- **测试**：`security-broadcast-audit.test.js` 4 个（7 个操作审计顺序/字段、抛错拒绝广播、返回 ok:false 拒绝广播、无 audit 兼容与透传）；`audit-production-config.test.js` 5 个（缺项枚举、合法通过、非法值、抛错结构、server 严格启动拒绝）。全量更新：`chain-eth` 103/103、`mcp-server` 282/282、root Node 830/830。
 
 ## 3. 约束与回滚说明
 
 - 所有改动均在 `security/p0-remediation` 分支本地提交；未推送远程，未触碰 `main`。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；本轮临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity 97/97 测试；未执行真实链上支付/部署。
-- 回滚方式：按提交逆序 `git revert 49462ee 8167cac a07db38 98f2e43`（仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 3 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

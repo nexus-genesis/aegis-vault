@@ -12,16 +12,16 @@
 
 核心结果：
 - 新增攻击/验收测试 **66 个**（均先复现失败再修复转绿；除文档交付 P1-2）。
-- 全量 Node 测试从基线 **750 tests / 721 pass / 29 fail** 变为 **821 tests / 821 pass / 0 fail**；第五轮通过 pinned solc 0.8.24 重建 artifact 后，基线 29 个陈旧 artifact 失败全部消除；任务 2 新增 5 个 SQLite 共享账本测试。
+- 全量 Node 测试从基线 **750 tests / 721 pass / 29 fail** 变为 **830 tests / 830 pass / 0 fail**；第五轮通过 pinned solc 0.8.24 重建 artifact 后，基线 29 个陈旧 artifact 失败全部消除；任务 2 新增 5 个 SQLite 共享账本测试，任务 3 新增 9 个链上审计/配置测试。
 - Solidity 合约测试（Foundry v1.11.0 临时二进制 + solc 0.8.24）：**97/97 pass**（原 94 + P1-3 白名单专项 3；含 fuzz）。
 - 未删除/篡改任何原有失败测试；未真实链上支付/部署；未推送远程；未提交 `main`。
-- 主要未解决项：Signer 父进程完全失陷（不实声明已纠正但未防护）、Solana 仍为链下软约束、PQC 根身份注册/轮换/撤销未实现、跨主机共享账本/审计生产适配未完成、外部独立评审未完成。
+- 主要未解决项：Signer 父进程完全失陷（不实声明已纠正但未防护）、Solana 仍为链下软约束、PQC 根身份注册/轮换/撤销未实现、跨主机共享账本适配未完成、外部独立评审未完成；同机共享账本与审计生产链路（ChainConnection 审计 + 生产 preflight）已完成。
 
 ## 2. 范围与约束确认
 
 - 仅在 `D:\trae_projects\aegis-vault` 修改；`NexusGenesis` 工作区原有变更/敏感文件未被触碰。
 - 工具链：pinned solc 0.8.24 下载至 gitignored `contracts/solidity/bin/`；Foundry v1.11.0 临时下载至系统 temp 执行；两者均未提交仓库/未全局安装，CI 需固定相同版本。
-- 所有提交在 `security/p0-remediation` 分支本地完成：`ced454d` → `98f2e43` → `a07db38` → `8167cac` → `49462ee` → `d2eddd5` → `c3b60f0` →（本轮 P1-3 Solidity 专项测试与报告更新提交）。
+- 所有提交在 `security/p0-remediation` 分支本地完成：`ced454d` → `98f2e43` → `a07db38` → `8167cac` → `49462ee` → `d2eddd5` → `c3b60f0` → `decc93c`（Contracts/P1-3）→ `e59ad83`（任务 2）→（任务 3 提交）。
 - 未改生产密钥、部署配置、RPC/链上环境。
 
 ## 3. 交付文档
@@ -50,14 +50,14 @@
 | `aegis-agent-payment-scan` | 6 | 6 | 0 | — |
 | `aegis-agent-sdk` | 108 | 108 | 0 | — |
 | `aegis-chain-adapters` | 17 | 17 | 0 | — |
-| `aegis-chain-eth` | 99 | 99 | 0 | 含 P1-3/P1-4 5 + P1-5 2 |
+| `aegis-chain-eth` | 103 | 103 | 0 | 含 P1-3/P1-4 5 + P1-5 2 + 任务3 4 |
 | `aegis-chain-sol` | 7 | 7 | 0 | 含 P1-4 1 |
 | `aegis-guardrail-ap2` | 23 | 23 | 0 | 含 P0-1 10 |
 | `aegis-guardrail-mandate` | 28 | 28 | 0 | — |
 | `aegis-guardrail-x402` | 65 | 65 | 0 | 含 P0-2 15 + P0-3 11 + P1-3 4 + 任务2 5 |
 | `aegis-erc8004` | 15 | 15 | 0 | — |
-| `aegis-agent-mcp`（mcp-server） | 277 | 277 | 0 | 含 P1-5 14 |
-| **合计** | **821** | **821** | **0** | 全绿 |
+| `aegis-agent-mcp`（mcp-server） | 282 | 282 | 0 | 含 P1-5 14 + 任务3 5 |
+| **合计** | **830** | **830** | **0** | 全绿 |
 
 - `packages/agent-keys-cli` / `packages/agent-keys-mcp` 无 `test` 脚本（`--if-present` 跳过）。
 - `npm run test:guardrail-examples`：**6/6 PASS**（airook/jarvisclaw/langston/logicnodes/octodamus/stratalize）。
@@ -82,20 +82,20 @@
 - P1-2：仅完成评估文档，未改协议。
 - P1-3：JS 侧（x402/chain-eth）与 Solidity 合约均已修复并测试（合约 3 个专项用例通过）。
 - P1-4：已导出 `CHAIN_SECURITY_MODEL` 与矩阵文档；Solana 链上强制未实现。
-- P1-5：事件 ID/时间/Agent/授权/交易 ID/序号/hash 链、重复与乱序检测、写失败 fail-closed、多实例文件锁、checkpoint+外部锚定 `strictTail` 截断检测、备份恢复测试、撤销/冻结审计钩子（SmartAccount 内存路径）已实现并测试。
+- P1-5：事件 ID/时间/Agent/授权/交易 ID/序号/hash 链、重复与乱序检测、写失败 fail-closed、多实例文件锁、checkpoint+外部锚定 `strictTail` 截断检测、备份恢复测试、SmartAccount 内存路径 + ChainConnection 链上广播路径特权操作审计、生产审计配置启动 preflight 均已实现并测试。
 
 ### Q3：哪些已通过攻击测试？
-- AP2 10 个、x402 15 个、预算账本 11 个、P1-1 4 个、P1-3 11 个（guardrail 4 + chain-eth 4 + Solidity 3）、P1-4 2 个、P1-5 16 个（mcp 14 + chain-eth 2），合计 74 个新增测试全部通过；原有回归全绿（Node 821/821，Solidity 97/97）。
+- AP2 10 个、x402 15 个、预算账本 11 个、P1-1 4 个、P1-3 11 个（guardrail 4 + chain-eth 4 + Solidity 3）、P1-4 2 个、P1-5 16 个（mcp 14 + chain-eth 2），合计 83 个新增测试全部通过；原有回归全绿（Node 830/830，Solidity 97/97）。
 - 攻击覆盖包括：授权 100 改 101/1000、换币种/资产/收款人/链、明细合计篡改、异步窗口篡改、并发双花、重复幂等键、重启/跨日/TTL、空白名单四态、审计重复/修改/删除（中间+尾部）/插入/重排/乱序/多进程并发/写失败/截断/灾难恢复。
 
 ### Q4：哪些未解决？
 - Signer 父进程完全失陷（无 KMS/HSM）→ **NOT ADDRESSED**。
 - PQC 根身份链上注册/轮换/全局撤销与链上 PQC 验签（仅评估）。
 - ~~Solidity P1-3 白名单改动未编译验证；94 个 Solidity 测试未执行~~ → 已解决：97/97 合约测试通过（含 3 个 P1-3 专项）。
-- ~~基线 29 个陈旧 artifact 失败未在本机修复~~ → 已解决：重建 artifact 后 Node 821/821 全绿。
+- ~~基线 29 个陈旧 artifact 失败未在本机修复~~ → 已解决：重建 artifact 后 Node 830/830 全绿。
 - Solana 无链上 Program/PDA 硬约束。
 - 同机多进程预算账本已补 SQLite 适配器（`createSqliteSpendLedger`，WAL + `BEGIN IMMEDIATE`，多进程并发/幂等测试通过）；跨主机/弱一致网络存储仍需 Redis/DB 适配器。
-- 审计多实例文件锁依赖共享文件系统；本地 checkpoint 无法防目录级同时删除；链上锚定默认关闭；`ChainConnection` 链上撤销/冻结广播未接审计 sink；`AUDIT_REQUIRE_DURABLE` 默认未开。
+- 审计多实例文件锁依赖共享文件系统；本地 checkpoint 无法防目录级同时删除；链上锚定服务默认关闭，生产需按 preflight 配置 `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1` + `AUDIT_ANCHOR_*` 并在 `NODE_ENV=production`/`AUDIT_PRODUCTION_STRICT=1` 下启动（否则缺项拒绝启动）；锚定密钥托管与监控仍需部署落地。`ChainConnection` 链上广播已接审计，但 `mcp-server` 无 revoke/freeze MCP 工具入口。
 - P2 文档治理本轮已完成主体：统一五级状态口径（`SECURITY_INVARIANTS.md` 增加旧三级→五级映射）；更新 `README.md`/`STATUS.md` 的模块状态、源码/测试映射与残余风险链接；`SECURITY_AUDIT.md` 标记为旧 NexusGenesis L1 历史归档；`SECURITY.md` 增加历史归档范围提示并移除/标注旧 L1 `✅ Production`、旧赏金与审计时间表等过时承诺；`SECURITY_GAP_ANALYSIS.md` 记录 GAP-001/003/004 未闭环项与 P1-5 补充。仍有可选后续项：将 `SECURITY_INVARIANTS.md` 正文旧三级标签逐条替换为五级标签。
 
 ### Q5：距离受控测试网 / 封闭试运行 / 生产分别缺什么？
@@ -117,7 +117,7 @@
 
 ## 7. 建议后续顺序
 
-1. ~~CI 固定 Foundry/solc 重建 artifact 并执行全量回归~~ → 第五轮已完成本地验证（Node 816/816，Solidity 97/97）；下一步是把固定版本写入 CI 配置。
-2. 按 `SECURITY_RESIDUAL_RISKS.md` 处理阻断项：KMS/HSM、共享账本适配器、审计集中写入与锚定生产配置、`ChainConnection` 审计接线。
+1. ~~CI 固定 Foundry/solc 重建 artifact 并执行全量回归~~ → 已完成本地验证（Node 830/830，Solidity 97/97）；下一步是把固定版本写入 CI 配置。
+2. 按 `SECURITY_RESIDUAL_RISKS.md` 处理剩余阻断项：KMS/HSM、跨主机共享账本适配器、审计锚定部署/密钥托管与监控；`ChainConnection` 审计接线与生产审计 preflight 已完成。
 3. P2 文档治理主体已完成（见第 5 节 Q4）；剩余可选后续：把 `SECURITY_INVARIANTS.md` 正文旧三级标签逐条改写为五级标签，并在发布流程中持续校验文档状态口径。
 4. 在进入测试网前完成独立安全评审与密钥/审计运维演练；任何阶段不得把本轮 `TESTED` 表述为 `PRODUCTION-READY`。

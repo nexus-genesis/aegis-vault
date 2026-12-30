@@ -29,6 +29,11 @@ import {
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const DEFAULT_AUDIT_ANCHOR_ARTIFACT = fileURLToPath(
+  new URL('../../contracts/solidity/out/AuditAnchor.sol/AuditAnchor.json', import.meta.url),
+);
 
 const MAX_MEMORY_ENTRIES = 1000;
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
@@ -652,6 +657,69 @@ export function listAudit({ accountId, limit = 50 } = {}) {
   let rows = memoryRing;
   if (accountId) rows = rows.filter((r) => r.accountId === accountId);
   return rows.slice(-limit);
+}
+
+/**
+ * P1-5 任务 3：生产审计配置校验（纯函数，便于 preflight/测试）。
+ * 生产环境必须同时满足：
+ *   - AUDIT_LOG_FILE 落盘路径已配置；
+ *   - AUDIT_REQUIRE_DURABLE=1（无持久化 sink 时关键操作 fail-closed）；
+ *   - AUDIT_ANCHOR_INTERVAL_MS 为正整数（周期外部/链上锚定开启）；
+ *   - AUDIT_ANCHOR_CONTRACT 为 0x + 40 hex；
+ *   - AuditAnchor 编译产物存在（AUDIT_ANCHOR_ARTIFACT 或仓库默认 out/）。
+ * 任何一项缺失都返回错误列表；由 assertAuditProductionReady 决定是否拒绝启动。
+ * @param {Record<string,string|undefined>} [env=process.env]
+ * @param {object} [opts]
+ * @param {string} [opts.defaultArtifactPath]
+ * @returns {string[]}
+ */
+export function auditProductionConfigErrors(env = process.env, { defaultArtifactPath = DEFAULT_AUDIT_ANCHOR_ARTIFACT } = {}) {
+  const e = env || {};
+  const errors = [];
+  const file = typeof e.AUDIT_LOG_FILE === 'string' ? e.AUDIT_LOG_FILE.trim() : '';
+  if (!file) errors.push('AUDIT_LOG_FILE is required (durable audit trail)');
+
+  if (String(e.AUDIT_REQUIRE_DURABLE ?? '') !== '1') {
+    errors.push('AUDIT_REQUIRE_DURABLE=1 is required (fail-closed when durable audit sink is unavailable)');
+  }
+
+  const intervalRaw = e.AUDIT_ANCHOR_INTERVAL_MS;
+  if (intervalRaw === undefined || intervalRaw === null || String(intervalRaw).trim() === '') {
+    errors.push('AUDIT_ANCHOR_INTERVAL_MS is required (periodic external/on-chain anchoring)');
+  } else {
+    const interval = Number(intervalRaw);
+    if (!Number.isInteger(interval) || interval <= 0) {
+      errors.push('AUDIT_ANCHOR_INTERVAL_MS must be a positive integer');
+    }
+  }
+
+  const contract = typeof e.AUDIT_ANCHOR_CONTRACT === 'string' ? e.AUDIT_ANCHOR_CONTRACT.trim() : '';
+  if (!/^0x[0-9a-fA-F]{40}$/.test(contract)) {
+    errors.push('AUDIT_ANCHOR_CONTRACT must be a deployed AuditAnchor address (0x + 40 hex)');
+  }
+
+  const artifact = (typeof e.AUDIT_ANCHOR_ARTIFACT === 'string' && e.AUDIT_ANCHOR_ARTIFACT.trim())
+    ? e.AUDIT_ANCHOR_ARTIFACT.trim()
+    : defaultArtifactPath;
+  if (!artifact || !existsSync(artifact)) {
+    errors.push(`AuditAnchor artifact not found: ${artifact || '(unset)'}`);
+  }
+  return errors;
+}
+
+/**
+ * 生产启动/发布前 preflight：审计配置不完整时抛 AUDIT_PRODUCTION_CONFIG_INVALID。
+ * 仅在 NODE_ENV=production 或 AUDIT_PRODUCTION_STRICT=1 时由 server 调用。
+ */
+export function assertAuditProductionReady(env = process.env, opts = {}) {
+  const errors = auditProductionConfigErrors(env, opts);
+  if (errors.length > 0) {
+    const err = new Error(`audit production configuration invalid: ${errors.join('; ')}`);
+    err.code = 'AUDIT_PRODUCTION_CONFIG_INVALID';
+    err.errors = errors;
+    throw err;
+  }
+  return { ok: true };
 }
 
 /** 测试隔离：清空内存环形缓冲并重置 hash-chain 链尾/初始化标志。 */
