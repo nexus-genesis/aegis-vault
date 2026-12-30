@@ -1,4 +1,4 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~10 补充）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~11 补充）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`（本地提交；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交）
@@ -158,6 +158,16 @@
   - **诚实边界**：与任务 9 相同——nonce 仅进程内存单实例防重放；callerToken 经工具参数传递；审批人密钥托管/审批 UI/轮换未部署；本地 local 无保护 env 保留 legacy 单控；`resume`/`unpause` 成功路径受 1 小时冷却限制，本地测试验证了鉴权通过后透传 `CooldownActive`（合约层成功路径由既有 Solidity/chain-eth 测试覆盖）。
 - **测试**：`mcp-brake-approval.test.js` 新增 2 个用例（总数 **10/10 pass**）：pause/resume 工具注册、缺审批/动作错配/actor 错配广播前拒绝、合法 pause 成功并审计 callerId/approvalNonce、合法 resume 审批通过后透传 CooldownActive 且写失败审计；emergency_reduce_limit 参数规范化/审批绑定校验、篡改参数拒绝、提高上限被合约 `SelfEscalationRejected` 拒绝、合法降低链上生效并审计、重放拒绝。`mcp-server` 全量 **299/299 pass**；根 Node 全量 **867/867 pass**（任务 10 后实测）。
 
+#### 任务 11 补充：CI 固定工具链版本 + 安全分支触发 + 全量回归（环境/发布工程）
+
+- **修改前**（`.github/workflows/ci.yml`）：Foundry 使用浮动 `version: stable`；`push.branches` 不含 `security/**`（安全分支不触发 CI）；Node 矩阵含 18.x/20.x（`node:sqlite` 需 Node ≥22.5，任务 2 共享 SQLite 账本测试在旧 Node 上会失败）；CI 只跑 `npm run test:release-packages`（非全量）；无 Solana Rust `aegis-guard` 测试 job；本地 `foundry`/`solc`/Rust 工具链未写入 CI 复现。
+- **修改后**：
+  - `.github/workflows/ci.yml`：`push.branches` 增加 `security/**`；Node 矩阵固定 `[22.x, 24.x]`（`fail-fast: false`）；Foundry 两个 job 固定 `v1.11.0` 并执行 `forge --version` 校验；`forge build --use 0.8.24 --force` / `forge test --use 0.8.24` 固定 solc 0.8.24；缓存 key 带 `v1.11.0-solc-0.8.24`；改为运行全量 `npm test`（含所有 workspace 与根目录 CI pin 测试）并保留 deny-list 与 guardrail examples；新增 `solana-guard` job：固定 Rust `1.101.0`、缓存 Cargo、运行 `cargo test --locked --manifest-path contracts/solana/aegis-guard/Cargo.toml`。
+  - 根 `package.json` 的 `test` 脚本追加 `node --test test/*.test.js`，使根目录防回退测试纳入全量回归。
+  - 新增 `test/ci-toolchain-pins.test.js`：断言安全分支触发、禁止 Foundry/Rust 浮动版本、禁止 Node <22.5、Foundry 双 job 固定 v1.11.0、forge 命令固定 `--use 0.8.24`、本地 `foundry.toml` 固定 solc-0.8.24、全量 `npm test` 替代 release 子集、Solana job 固定 Rust 1.101.0 + `cargo test --locked`、`Cargo.lock`/`package-lock.json` 存在。
+  - **诚实边界**：本地已通过 Node 全量、Solidity 108/108（forge v1.11.0 + pinned solc 0.8.24）、Rust 23/23（Rust 1.101.0 GNU）验证并加入防回退测试；**本轮环境无法实际触发 GitHub Actions 运行**，CI runner 上的 foundry-toolchain v1.11.0 / Rust 1.101.0 拉取、Solana crate Linux 编译与 Node 22.x 全套回归仍需在真实 CI 首次运行确认；`solana-guard` 仍仅纯逻辑单测，未做 SBF 构建/runtime E2E/部署。
+- **测试**：`test/ci-toolchain-pins.test.js` **1/1 pass**；根 Node 全量 **868/868 pass**（任务 11 后实测）；Solidity **108/108**、Rust **23/23** 保持通过（本地复验基线）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -202,5 +212,5 @@
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 10 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 11 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

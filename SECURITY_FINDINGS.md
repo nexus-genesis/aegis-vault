@@ -387,7 +387,8 @@
   - 任务 10 补充：`pause` / `resume` / `emergencyReduceLimit` MCP 工具补齐（同一 `callerToken` + 独立审批人签名 + 审计/角色签名包装；reduce 审批绑定 `sessionId` + `maxPerTx`/`maxDaily` params；新增 2 测试至 `mcp-brake-approval.test.js` 10/10）。
   - `mcp-server` 审计/轮转 + 刹车工具相关：**95 tests，95 pass，0 fail**（原 78 + 任务 6 7 + 任务 9/10 10）。
   - `packages/chain-eth`：**108 tests，108 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5；重建 artifact 后基线失败消除）；Solidity 全量 **108/108 pass**（含任务 4 `RootIdentityRegistryTest` 11）。
-  - `mcp-server` 全量：**299 tests，299 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9/10 `mcp-brake-approval.test.js` 10）；root Node 全量 **867/867 pass**。
+  - `mcp-server` 全量：**299 tests，299 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9/10 `mcp-brake-approval.test.js` 10）；root Node 全量 **868/868 pass**（含任务 11 根目录 CI pin 测试 1）。
+  - **任务 11 CI 工具链**：`.github/workflows/ci.yml` 固定 Foundry v1.11.0 + solc 0.8.24 + Node 22.x/24.x（`node:sqlite` 需 ≥22.5）+ Rust 1.101.0 `cargo test --locked`；`security/**` 分支触发；CI 改跑全量 `npm test`；新增 `test/ci-toolchain-pins.test.js` 防回退。**未实际触发 GitHub Actions**，首次真实 CI 运行仍需确认 runner 工具链拉取与 Linux 编译。
 
 - **残余风险**
   - 多实例锁依赖共享文件系统原子 `mkdir`；不保证 NFS/对象存储等弱一致语义下的正确性，且串行写会限制吞吐；更适合作为单机/共享卷参考实现，生产建议改为集中式 append-only 存储（DB/Redis/日志服务）适配器。

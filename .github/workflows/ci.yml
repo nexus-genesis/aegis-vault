@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master, develop, 'temp-*', 'feature/**']
+    branches: [main, master, develop, 'temp-*', 'feature/**', 'security/**']
   pull_request:
     branches: [main, master, develop]
 
@@ -10,8 +10,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [18.x, 20.x, 22.x]
+        # P0-3 任务 2 的 createSqliteSpendLedger 使用 node:sqlite（Node >= 22.5）；
+        # 固定到已验证的 22.x / 24.x，避免旧 Node 上 sqlite 账本测试失败。
+        node-version: [22.x, 24.x]
     # Bumped 15 → 25 min: the job now also installs Foundry + compiles the
     # SmartAccount contract (forge build) before running the tests.
     timeout-minutes: 25
@@ -33,22 +36,26 @@ jobs:
       # out/` is gitignored and absent on a fresh checkout, so we must build it
       # here — otherwise these tests hard-fail in CI (regression connection:
       # smoke-e2e + mcp-server both depend on it).
-      - name: Install Foundry
+      - name: Install Foundry (pinned v1.11.0)
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.11.0
+
+      - name: Verify Foundry version
+        run: forge --version
 
       - name: Cache Foundry build output (contracts/solidity/out)
         uses: actions/cache@v4
         with:
           path: contracts/solidity/out
-          key: forge-out-${{ hashFiles('contracts/solidity/**') }}
+          key: forge-out-v1.11.0-solc-0.8.24-${{ hashFiles('contracts/solidity/**') }}
           restore-keys: |
+            forge-out-v1.11.0-solc-0.8.24-
             forge-out-
 
-      - name: Forge build (solc 0.8.24)
+      - name: Forge build (pinned solc 0.8.24)
         working-directory: contracts/solidity
-        run: forge build --use 0.8.24
+        run: forge build --use 0.8.24 --force
 
       - name: Verify deny-list single source (JS ↔ Solidity fixtures)
         run: npm run check:deny-list
@@ -58,9 +65,9 @@ jobs:
         run: npm run e2e:smart-account --workspace examples
         timeout-minutes: 5
 
-      - name: Test released security packages
-        run: npm run test:release-packages
-        timeout-minutes: 10
+      - name: Full Node regression (all workspaces + CI pin test)
+        run: npm test
+        timeout-minutes: 15
 
       - name: Check guardrail examples
         run: npm run test:guardrail-examples
@@ -93,10 +100,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Foundry
+      - name: Install Foundry (pinned v1.11.0)
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: stable
+          version: v1.11.0
+
+      - name: Verify Foundry version
+        run: forge --version
 
       # local foundry.toml pins solc to a sandbox-only binary (bin/solc-0.8.24.exe,
       # gitignored). On CI we override with the pinned upstream version so a fresh
@@ -105,7 +115,36 @@ jobs:
         working-directory: contracts/solidity
         run: forge build --use 0.8.24
 
-      - name: Forge test (solc 0.8.24)
+      - name: Forge test (pinned solc 0.8.24)
         working-directory: contracts/solidity
         run: forge test --use 0.8.24 -vvv
+        timeout-minutes: 15
+
+  solana-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (pinned 1.101.0)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.101.0'
+
+      - name: Verify Rust version
+        run: rustc --version && cargo --version
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/solana/aegis-guard/target
+          key: cargo-aegis-guard-1.101.0-${{ hashFiles('contracts/solana/aegis-guard/Cargo.lock') }}
+          restore-keys: |
+            cargo-aegis-guard-1.101.0-
+
+      - name: Cargo test (aegis-guard Solana program logic)
+        run: cargo test --locked --manifest-path contracts/solana/aegis-guard/Cargo.toml
         timeout-minutes: 15

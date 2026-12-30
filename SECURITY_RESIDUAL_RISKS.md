@@ -52,5 +52,6 @@
 ## 5. 风险等级汇总
 
 - **阻断生产的主要未解决项**：R-P1-1（父进程失陷无真实 KMS/HSM 部署）、R-P1-4-SOL（Solana Program 仅有源码/单元测试，未 runtime 验证与部署）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P1-5-REVOKE 的多实例 nonce/transport 鉴权/审批人密钥托管与审批 UI（任务 9 已实现协议与本地测试）、R-P0-3 的真实 Redis 集成与故障切换验证（任务 8 仅完成适配器 + mock Redis 测试）、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight、方案 B 根身份记录/独立注册表（有限范围）、Solana Program/PDA 源码、外部 KMS/HSM 适配器（mock）、跨主机 Redis 账本适配器（mock）与 MCP 刹车认证/二次审批（本地）均已关闭/缓解到当前本地测试口径；Solana 链上防线需部署后才生效，KMS/Redis/多实例审批需真实基础设施集成验证后才生效。
+- **CI 工具链（任务 11）**：`.github/workflows/ci.yml` 已固定 Foundry v1.11.0 + solc 0.8.24、Node 22.x/24.x、Rust 1.101.0 + `cargo test --locked`，加入 `security/**` 触发与全量 `npm test`，并由 `test/ci-toolchain-pins.test.js` 防回退；本地基线（Node 868 / Solidity 108 / Rust 23）已复验，但**本轮未实际触发 GitHub Actions**，runner 工具链拉取、Linux 下 Solana crate 编译与 Node 22.x 全量回归仍需首次真实 CI 运行确认。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

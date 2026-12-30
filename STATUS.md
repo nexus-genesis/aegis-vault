@@ -1,6 +1,6 @@
 # Status — Aegis Vault
 
-> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`；任务 3~9 已推送 `origin/security/p0-remediation`，任务 10 为本地提交）
+> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`；任务 3~10 已推送 `origin/security/p0-remediation`，任务 11 为本地提交）
 > 前身为 `nexusgenesis-agent-keys`；旧 NexusGenesis L1 已归档，不属于本仓库。
 
 ## 状态口径（五级）
@@ -9,7 +9,7 @@
 
 - 本仓库当前最高只达到 **TESTED（Node 本地 + Solidity 本地）**；**尚未**达到 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
 - Solidity 已用 pinned solc 0.8.24 编译、Foundry v1.11.0 执行 **108/108 测试通过**（含 P1-3 白名单专项 3 个、任务 4 根身份注册表 11 个）；工具链未全局安装/未提交，CI 需固定版本。
-- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **867/867 pass**。
+- 基线 29 个 Node 陈旧 artifact 失败已通过重建 artifact 全部消除：Node **868/868 pass**（含根目录 CI pin 测试 1）。
 
 ## 模块状态
 
@@ -25,6 +25,7 @@
 | Spend Mandate | `packages/guardrail-mandate` | `src/index.js` | 28 / 28 | **TESTED** |
 | ERC-8004 / 支付扫描 | `packages/registry-8004`、`agent-payment-scan` | `src/*` | 15 / 15、6 / 6 | **TESTED** |
 | MCP 服务 / 审计完整性（P1-5） | `mcp-server`（`aegis-agent-mcp`） | `src/server.js`、`src/audit-log.js`、`src/audit-anchor.js`、`src/audit-collector.js`、`src/brake-approval.js`、`src/chain-state-store.js` | `test/*.test.js`（299 / 299；审计/轮转+刹车工具 95 / 95） | **TESTED**（生产启动 preflight 强制审计配置；任务 6 新增 revoke/freeze/unfreeze 工具，角色签名校验 + 广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产严格 preflight 强制配置；任务 10 补齐 pause/resume/emergency_reduce_limit 工具并接入同一认证/审批/审计包装；残余：nonce 仅进程内存单实例防重放、callerToken 走工具参数、审批人密钥托管/审批 UI 未部署；锚定服务生产部署仍需配置） |
+| CI 工具链 / 全量回归 | `.github/workflows/ci.yml`、`test/ci-toolchain-pins.test.js` | `.github/workflows/ci.yml`、根 `package.json` | 根 pin 测试 1 / 1 | **TESTED（本地配置+防回退测试）**：Foundry v1.11.0 + solc 0.8.24、Node 22.x/24.x、Rust 1.101.0 + `cargo test --locked`、`security/**` 触发、全量 `npm test`；**未实际触发 GitHub Actions**，首次真实 CI 运行待确认 |
 
 ## 安全整改状态
 
@@ -35,7 +36,7 @@
   - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
   - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
   - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
-- 全量回归：Node **867 / 867 pass**；Solidity **108 / 108 pass**；Rust Solana `aegis-guard` **23 / 23 pass**（仅纯逻辑，用临时 MSYS2 MinGW + Rust GNU 工具链；未 runtime E2E）；`test:guardrail-examples` 6/6 pass。
+- 全量回归：Node **868 / 868 pass**（含 CI pin 测试）；Solidity **108 / 108 pass**；Rust Solana `aegis-guard` **23 / 23 pass**（仅纯逻辑，用临时 MSYS2 MinGW + Rust GNU 工具链；未 runtime E2E）；`test:guardrail-examples` 6/6 pass。CI 配置已固定工具链并新增防回退测试，但本轮未实际触发 GitHub Actions。
 
 ## Known open gaps
 

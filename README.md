@@ -63,7 +63,7 @@ const decision = checkSpendAllowedTiered(
 
 ## Security posture (honest)
 
-- Status vocabulary: `SPECIFIED → IMPLEMENTED → TESTED → SECURITY-REVIEWED → PRODUCTION-READY`. This repository is at most **TESTED (local Node 867/867 + Solidity 108/108 + Rust 23/23)** after the internal remediation; it is **not** `SECURITY-REVIEWED` or `PRODUCTION-READY`.
+- Status vocabulary: `SPECIFIED → IMPLEMENTED → TESTED → SECURITY-REVIEWED → PRODUCTION-READY`. This repository is at most **TESTED (local Node 868/868 + Solidity 108/108 + Rust 23/23)** after the internal remediation; it is **not** `SECURITY-REVIEWED` or `PRODUCTION-READY`.
 - Internal security remediation (P0-1 ~ P0-3, P1-1 ~ P1-5) findings, fixes, tests and residual risks:
   [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md) · [SECURITY_FIXES.md](SECURITY_FIXES.md) ·
   [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) · [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md) ·

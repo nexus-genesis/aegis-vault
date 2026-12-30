@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 289/289 pass（审计/轮转+刹车工具 85/85）、root 867/867（含任务 7 外部 KMS/HSM 适配器 8 例、任务 8 Redis 跨主机账本 7 例、任务 9/10 MCP 刹车认证/二次审批及 pause/resume/reduce 工具 10 例）、Solidity 108/108、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 289/289 pass（审计/轮转+刹车工具 85/85）、root 868/868（含任务 7 外部 KMS/HSM 适配器 8 例、任务 8 Redis 跨主机账本 7 例、任务 9/10 MCP 刹车认证/二次审批及 pause/resume/reduce 工具 10 例、任务 11 CI pin 1 例）、Solidity 108/108、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署
