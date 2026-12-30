@@ -28,10 +28,15 @@
  *     MCP_BRAKE_APPROVER_ADDRESS 与 MCP_BRAKE_CALLER_TOKEN 同时配置合法，
  *     缺项拒绝启动（BRAKE_PROTECTION_CONFIG_INVALID）。
  *
+ * 任务 12/13 补充（防重放存储）：
+ *   - `MCP_BRAKE_NONCE_STORE_FILE`：同机/共享卷 SQLite 唯一消费 + 持久化；
+ *   - `MCP_BRAKE_NONCE_STORE_REDIS_URL`：跨主机 Redis Lua（ZSET）原子唯一消费；
+ *   - 生产/严格 preflight 要求二者恰好配置一个（未配置/同时配置/URL 非法均拒绝启动）。
+ *
  * 诚实边界：
- *   - 已用 nonce 集合保存在当前 MCP server 进程内存中，单进程内防重放；
- *     多实例/重启后的跨进程重放防护需要集中式 nonce 存储（Redis/DB），
- *     本轮尚未实现，生产多实例需前置共享存储或单实例部署。
+ *   - 已用 nonce 集合同机持久化用 SQLite，跨主机用 Redis Lua；Redis 适配器仅用
+ *     本地 Lua VM + 内存 Redis 模拟器验证脚本语义，未连接真实 Redis 集群做持久化/
+ *     故障切换演练；无上述配置时（仅本地开发）退回当前 MCP server 进程内存 Map。
  *   - callerToken 通过 MCP 工具参数传递（stdio 无 transport header）；在 stdio
  *     同进程受信客户端模型下可用，但日志/模型上下文可能看到参数。HTTP/网关
  *     部署应改用 transport 层 mTLS/Authorization 注入，避免把长期 token 放进
@@ -137,10 +142,38 @@ export function brakeProtectionConfigErrors(env = process.env) {
   const nonceFile = typeof e.MCP_BRAKE_NONCE_STORE_FILE === 'string'
     ? e.MCP_BRAKE_NONCE_STORE_FILE.trim()
     : '';
-  if (!nonceFile) {
-    errors.push('MCP_BRAKE_NONCE_STORE_FILE is required (shared/durable approval nonce store for multi-instance replay protection)');
+  const nonceRedisUrl = typeof e.MCP_BRAKE_NONCE_STORE_REDIS_URL === 'string'
+    ? e.MCP_BRAKE_NONCE_STORE_REDIS_URL.trim()
+    : '';
+  if (!nonceFile && !nonceRedisUrl) {
+    errors.push(
+      'MCP_BRAKE_NONCE_STORE_FILE or MCP_BRAKE_NONCE_STORE_REDIS_URL is required '
+      + '(shared/durable approval nonce store for multi-instance replay protection)',
+    );
+  } else if (nonceFile && nonceRedisUrl) {
+    errors.push(
+      'configure exactly one of MCP_BRAKE_NONCE_STORE_FILE or MCP_BRAKE_NONCE_STORE_REDIS_URL '
+      + '(ambiguous nonce store configuration, fail-closed)',
+    );
+  } else if (nonceRedisUrl && !isValidBrakeNonceRedisUrl(nonceRedisUrl)) {
+    errors.push('MCP_BRAKE_NONCE_STORE_REDIS_URL must be a valid redis:// or rediss:// URL');
   }
   return errors;
+}
+
+/** 校验 Redis nonce 存储 URL 格式（不回显 URL，避免泄露可能的密码）。 */
+export function isValidBrakeNonceRedisUrl(value) {
+  if (typeof value !== 'string') return false;
+  const raw = value.trim();
+  if (!raw) return false;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') return false;
+  return Boolean(parsed.hostname);
 }
 
 /** 启动/发布 preflight：刹车工具保护配置不完整时 fail-closed 抛错。 */
@@ -415,6 +448,7 @@ export default {
   resolveBrakeApprovalTtlMs,
   isBrakeProtectionRequired,
   brakeProtectionConfigErrors,
+  isValidBrakeNonceRedisUrl,
   assertBrakeProtectionReady,
   verifyBrakeCallerToken,
   buildBrakeApprovalMessage,

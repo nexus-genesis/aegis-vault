@@ -15,7 +15,7 @@
 | `aegis-chain-eth` | 92 | 16（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5） | 108 | 108 | 0 |
 | `mcp-server` 审计/轮转子集 | 48 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 74 | 74 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
-| `mcp-server` 全量 | 263 | 37（P1-5 14 + 任务3 5 + 任务6 7 + 任务9/10/12 11） | 300 | 300 | 0 |
+| `mcp-server` 全量 | 263 | 41（P1-5 14 + 任务3 5 + 任务6 7 + 任务9/10/12 11 + 任务13 4） | 304 | 304 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
@@ -31,6 +31,7 @@
 - **任务 10（2026-12-30）**：补齐 `smart_account_pause` / `smart_account_resume` / `smart_account_emergency_reduce_limit` MCP 工具（复用任务 9 认证+二次审批+审计包装；reduce 审批绑定 sessionId 与 maxPerTx/maxDaily params，reduce-only 由合约 `SelfEscalationRejected` 强制）+ **2 个测试**（总数 10）；`mcp-server` 全量 **299/299 pass**，root Node 全量 **867/867 pass**；残余同任务 9（nonce 单实例、token 走工具参数、审批人运维），pause/resume 成功路径受 1 小时冷却限制（测试验证鉴权通过后透传 CooldownActive）。
 - **任务 11（2026-12-30）**：CI 固定工具链与全量回归配置：Foundry v1.11.0、solc 0.8.24、Node 22.x/24.x、Rust 1.101.0 + `cargo test --locked`、`security/**` 分支触发、全量 `npm test`；新增 `test/ci-toolchain-pins.test.js` **1 个测试**；root Node 全量 **868/868 pass**；**未实际触发 GitHub Actions**，首次真实 CI 运行仍是环境验证缺口。
 - **任务 12（2026-12-30）**：MCP 刹车审批 nonce 持久化/共享存储 `brake-nonce-store.js`：`MCP_BRAKE_NONCE_STORE_FILE` 配置后使用 `node:sqlite`（`BEGIN IMMEDIATE` + 过期清理 + `INSERT OR IGNORE` 唯一消费），重复 `APPROVAL_REPLAYED`，不可用 `APPROVAL_STORE_UNAVAILABLE` fail-closed；生产严格 preflight 强制要求该路径；新增 **1 个测试**（`mcp-brake-approval.test.js` 11/11）；`mcp-server` 全量 **300/300 pass**，root Node 全量 **869/869 pass**；残余：跨主机集中式 Redis/DB nonce 适配器未实现，SQLite 文件仅覆盖同机/共享卷多实例与重启。
+- **任务 13（2026-12-30）**：MCP 跨主机 Redis approval nonce store `MCP_BRAKE_NONCE_STORE_REDIS_URL`（服务端 Lua 单 key ZSET 原子唯一消费 + 过期清理 + 键 TTL；`ioredis` 懒加载，连接失败/异常/非法响应 `APPROVAL_STORE_UNAVAILABLE` fail-closed；`consumeBrakeApprovalNonce`/`authorizeBrakeCall` 改异步并接入 6 个处理器；preflight 要求 file/redis URL 恰好其一、非法 URL 拒绝）；新增 `mcp-brake-nonce-redis.test.js` **4 个测试**（fengari 真实 Lua VM + 内存 Redis 模拟器验证语义、并发/参数/异常、preflight 与歧义配置、真实 ioredis 不可达 fail-closed），`mcp-brake-approval.test.js` 增加 Redis 不可达处理器路径断言（仍 11/11）；`mcp-server` 全量 **304/304 pass**，root Node 全量 **873/873 pass**；**未连接真实 Redis 服务/集群**做持久化/故障切换验证。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -125,7 +126,8 @@ node scripts/check-guardrail-examples.mjs
 | P1-1 威胁模型 | `SIGNER_SECURITY_MODEL` 标记父进程失陷为 `not-addressed`、`kmsBacked:false`；源码不再出现 "Addressed: Parent process fully compromised" | PASS（4/4） |
 | P1-1 防泄漏 | 密码/长 hex 脱敏；错误 init 不回显密码；失败时杀死 worker 不留孤儿 | PASS |
 | 跨主机共享预算账本（任务 8） | `redis-ledger.test.js`：真实 Lua 脚本经 fengari + 内存 Redis 模拟器执行；两客户端并发 10×300(max=1000) 仅 3 笔成功、并发同幂等键仅 1 笔、状态机/部分结算/TTL/超预占拒绝/release、大额 >MAX_SAFE_INTEGER 精度、guardrail 注入并发仅 1 ALLOW、Redis 异常/非法响应 fail-closed | PASS（7/7）；**未接真实 Redis 服务/集群** |
-| MCP nonce 持久化/共享存储（任务 12） | `mcp-brake-approval.test.js`：SQLite 消费后全新 memoryStore 仍 APPROVAL_REPLAYED、表内 1 条记录；过期 nonce 清理后可复用；路径为目录时 APPROVAL_STORE_UNAVAILABLE；处理器在存储不可用时广播前拒绝且链上未冻结；空路径 fail-closed；freeze 成功断言 nonce 已落 SQLite | PASS（新增 1，文件 11/11）；同机/共享卷多实例与重启有效，跨主机存储未实现 |
+| MCP nonce 持久化/共享存储（任务 12） | `mcp-brake-approval.test.js`：SQLite 消费后全新 memoryStore 仍 APPROVAL_REPLAYED、表内 1 条记录；过期 nonce 清理后可复用；路径为目录时 APPROVAL_STORE_UNAVAILABLE；处理器在存储不可用时广播前拒绝且链上未冻结；空路径 fail-closed；freeze 成功断言 nonce 已落 SQLite；任务 13 补充 Redis URL 不可达时处理器广播前拒绝且链上未冻结 | PASS（文件 11/11）；同机/共享卷多实例与重启有效 |
+| MCP Redis nonce store（任务 13） | `mcp-brake-nonce-redis.test.js`：fengari 真实 Lua VM + 内存 Redis（ZREMRANGEBYSCORE/ZADD NX/ZRANGE/PEXPIREAT）验证首次消费/重放 APPROVAL_REPLAYED/过期清理复用/第二实例共享拒绝/键 TTL；10 并发同 nonce 仅 1 成功；非法 expiresAt/nonce/缺客户端在调用 Redis 前拒绝；客户端异常/非法响应 APPROVAL_STORE_UNAVAILABLE；preflight 仅 Redis URL 通过、FILE+REDIS 歧义拒绝、非法 URL 拒绝；真实 ioredis 连接 `redis://127.0.0.1:1` 不可达 fail-closed | PASS（4/4）；**未连接真实 Redis 服务/集群**，持久化/主从切换/超时监控仍为外部验证缺口 |
 | CI 工具链固定（任务 11） | `test/ci-toolchain-pins.test.js`：security/** 触发、禁止浮动 Foundry/Rust 版本、禁止 Node<22.5、Foundry v1.11.0 双 job、forge 命令 `--use 0.8.24`、foundry.toml pinned solc、全量 npm test、Solana Rust 1.101.0 + `cargo test --locked`、锁文件存在 | PASS（1/1）；**未实际触发 GitHub Actions** |
 | MCP 刹车补充工具（任务 10） | `mcp-brake-approval.test.js` 新增：pause/resume/reduce 工具注册；pause 缺审批/错 action/合法成功并审计；resume 错 actor 拒绝、合法审批通过后透传 CooldownActive 并写失败审计；reduce 参数规范化、审批 params 篡改拒绝、提高上限合约 SelfEscalationRejected、合法降低链上生效并审计、重放拒绝 | PASS（新增 2，文件 10/10） |
 | MCP 刹车调用方认证/二次审批（任务 9） | `mcp-brake-approval.test.js`：preflight 缺项/强制策略；callerToken 缺失/错误/不泄露；审批签名参数绑定、过期、TTL 过长、错审批人、审批人等于操作密钥、重放；freeze 缺/错 token/审批广播前拒绝；合法 freeze 成功 + 审计 callerId/approvalNonce + 重放拒绝仅 1 次成功审计；revoke sessionId/actor 错配拒绝 + 合法成功；生产严格启动缺配置拒绝 | PASS（8/8）；残余：nonce 仅进程内存单实例防重放，未接集中存储/审批 UI |
@@ -173,9 +175,9 @@ packages/chain-sol: tests 7, pass 7, fail 0
 packages/chain-eth: tests 108, pass 108, fail 0
 mcp-server audit/rotation subset + brakes: tests 85, pass 85, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + mcp-smart-account-brakes 7 + metrics-sprint7 11）
-mcp-server full: tests 289, pass 289, fail 0
+mcp-server full: tests 304, pass 304, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 869, pass 869, fail 0
+root npm test 汇总: tests 873, pass 873, fail 0
 contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 108, pass 108, fail 0
   （AuditAnchor 7 + IntentVerifier 8 + RootIdentityRegistry 11 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 contracts/solana/aegis-guard (cargo test, GNU target + MSYS2 gcc): tests 23, pass 23, fail 0

@@ -77,7 +77,10 @@ import {
   normalizeBrakeReduceLimits,
   brakeReduceLimitApprovalParams,
 } from './brake-approval.js';
-import { consumeBrakeApprovalNonce } from './brake-nonce-store.js';
+import {
+  consumeBrakeApprovalNonce,
+  __resetBrakeRedisClientsForTest,
+} from './brake-nonce-store.js';
 import {
   incr,
   snapshot,
@@ -257,6 +260,7 @@ export function __resetSmartAccountForTest() {
   lastPolicyFingerprint = null;
   dailyCumulativeStore.reset();
   brakeApprovalConsumed.clear();
+  __resetBrakeRedisClientsForTest();
   __resetAuditForTest();
   __resetMetricsForTest();
   __resetTxLedgerForTest();
@@ -616,12 +620,13 @@ async function resolvePrivilegedSigner(env, entry, role, keyParam) {
 }
 
 /**
- * 任务 9：特权刹车调用方认证 + 二次审批。
+ * 任务 9/13：特权刹车调用方认证 + 二次审批。
  * - 非 local / 配置保护 env / 生产严格模式：必须同时验证 callerToken 与独立审批人签名；
- * - 审批 nonce 验证后同步消费（在后续 await 之前），防止并发重放；
+ * - 审批 nonce 验证后先消费（SQLite 同机 / Redis Lua 跨主机 / 本地内存），消费成功
+ *   后才进入后续签名/广播，防止并发重放；存储不可用 fail-closed；
  * - 本地开发（CHAIN_PROFILE=local 且未配置任何保护 env 且非生产）保留 legacy 单控路径。
  */
-function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params }) {
+async function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params }) {
   if (!isBrakeProtectionRequired(process.env, env.profile)) {
     return { required: false, callerId: null, approvalNonce: null, approver: null };
   }
@@ -637,7 +642,7 @@ function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params
     env: process.env,
     forbiddenAddresses: [entry.owner, entry.emergencyKey],
   });
-  consumeBrakeApprovalNonce({
+  await consumeBrakeApprovalNonce({
     nonce: approval.nonce,
     expiresAt: approval.expiresAt,
     env: process.env,
@@ -1520,7 +1525,7 @@ async function handleSmartAccountRevokeSession(args) {
   }
   let auth;
   try {
-    auth = authorizeBrakeCall({ env, entry, args, action: 'revoke_session', actor, sessionId });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'revoke_session', actor, sessionId });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1592,7 +1597,7 @@ async function handleSmartAccountFreeze(args) {
   }
   let auth;
   try {
-    auth = authorizeBrakeCall({ env, entry, args, action: 'freeze', actor: 'emergency', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'freeze', actor: 'emergency', sessionId: '' });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1657,7 +1662,7 @@ async function handleSmartAccountUnfreeze(args) {
   }
   let auth;
   try {
-    auth = authorizeBrakeCall({ env, entry, args, action: 'unfreeze', actor: 'owner', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'unfreeze', actor: 'owner', sessionId: '' });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1722,7 +1727,7 @@ async function handleSmartAccountPause(args) {
   }
   let auth;
   try {
-    auth = authorizeBrakeCall({ env, entry, args, action: 'pause', actor: 'emergency', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'pause', actor: 'emergency', sessionId: '' });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1788,7 +1793,7 @@ async function handleSmartAccountResume(args) {
   }
   let auth;
   try {
-    auth = authorizeBrakeCall({ env, entry, args, action: 'resume', actor: 'owner', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'resume', actor: 'owner', sessionId: '' });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1867,7 +1872,7 @@ async function handleSmartAccountEmergencyReduceLimit(args) {
   }
   let auth;
   try {
-    auth = authorizeBrakeCall({
+    auth = await authorizeBrakeCall({
       env, entry, args, action: 'emergency_reduce_limit', actor: 'emergency',
       sessionId, params,
     });

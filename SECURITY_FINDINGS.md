@@ -3,7 +3,7 @@
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`
 > 范围：`aegis-vault`（`NexusGenesis` 本轮不修改）
-> 已覆盖：**第一轮 P0-1（AP2）/ P0-2（x402）**、**第二轮 P0-3（预算/状态机）**、**第三轮 P1-1 ~ P1-4**、**第四轮 P1-5（审计日志完整性）**。
+> 已覆盖：**第一轮 P0-1（AP2）/ P0-2（x402）**、**第二轮 P0-3（预算/状态机）**、**第三轮 P1-1 ~ P1-4**、**第四轮 P1-5（审计日志完整性）**，以及后续任务 1~13 补充（最新任务 13：MCP 跨主机 Redis approval nonce store）。
 
 ---
 
@@ -385,10 +385,11 @@
 
 - **测试结果**
   - 任务 10 补充：`pause` / `resume` / `emergencyReduceLimit` MCP 工具补齐（同一 `callerToken` + 独立审批人签名 + 审计/角色签名包装；reduce 审批绑定 `sessionId` + `maxPerTx`/`maxDaily` params；新增 2 测试至 `mcp-brake-approval.test.js` 10/10）。
-  - 任务 12 补充：审批 nonce 持久化/共享存储 `brake-nonce-store.js`（`MCP_BRAKE_NONCE_STORE_FILE` SQLite `BEGIN IMMEDIATE` 唯一消费 + 过期清理 + fail-closed；生产严格 preflight 缺该路径拒绝启动）；新增 1 测试（`mcp-brake-approval.test.js` 11/11）；**跨主机**集中式 Redis/DB nonce 存储仍未实现。
-  - `mcp-server` 审计/轮转 + 刹车工具相关：**96 tests，96 pass，0 fail**（原 78 + 任务 6 7 + 任务 9/10 10 + 任务 12 1）。
+  - 任务 12 补充：审批 nonce 持久化/共享存储 `brake-nonce-store.js`（`MCP_BRAKE_NONCE_STORE_FILE` SQLite `BEGIN IMMEDIATE` 唯一消费 + 过期清理 + fail-closed；生产严格 preflight 强制要求）；新增 1 测试（`mcp-brake-approval.test.js` 11/11）；同机/共享卷多实例与重启防重放。
+  - 任务 13 补充：跨主机 Redis approval nonce 存储 `MCP_BRAKE_NONCE_STORE_REDIS_URL`（服务端 Lua 单 key ZSET：`ZREMRANGEBYSCORE '-inf' now` + `ZADD NX expiresAt nonce` + 最新过期时间 `PEXPIREAT`，返回 `OK`/`REPLAYED`；`ioredis` 懒加载、连接失败/异常/非预期响应一律 `APPROVAL_STORE_UNAVAILABLE` fail-closed；`consumeBrakeApprovalNonce`/`authorizeBrakeCall` 改异步并接入 6 个处理器；生产 preflight 要求 file/redis URL 恰好配置其一、非法 URL 拒绝、错误不回显 URL）；新增 `mcp-brake-nonce-redis.test.js` 4 测试，并用 fengari 真实 Lua VM + 内存 Redis 模拟器验证脚本语义、真实 ioredis 连接不可达验证 fail-closed；**未连接真实 Redis 服务/集群/哨兵**。
+  - `mcp-server` 审计/轮转 + 刹车工具相关：**100 tests，100 pass，0 fail**（原 78 + 任务 6 7 + 任务 9/10 10 + 任务 12 1 + 任务 13 4）。
   - `packages/chain-eth`：**108 tests，108 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5；重建 artifact 后基线失败消除）；Solidity 全量 **108/108 pass**（含任务 4 `RootIdentityRegistryTest` 11）。
-  - `mcp-server` 全量：**300 tests，300 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9/10/12 `mcp-brake-approval.test.js` 11）；root Node 全量 **869/869 pass**（含任务 11 根目录 CI pin 测试 1）。
+  - `mcp-server` 全量：**304 tests，304 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9/10/12 `mcp-brake-approval.test.js` 11 + 任务 13 `mcp-brake-nonce-redis.test.js` 4）；root Node 全量 **873/873 pass**（含任务 11 根目录 CI pin 测试 1）。
   - **任务 11 CI 工具链**：`.github/workflows/ci.yml` 固定 Foundry v1.11.0 + solc 0.8.24 + Node 22.x/24.x（`node:sqlite` 需 ≥22.5）+ Rust 1.101.0 `cargo test --locked`；`security/**` 分支触发；CI 改跑全量 `npm test`；新增 `test/ci-toolchain-pins.test.js` 防回退。**未实际触发 GitHub Actions**，首次真实 CI 运行仍需确认 runner 工具链拉取与 Linux 编译。
 
 - **残余风险**
@@ -397,5 +398,5 @@
   - `strictTail` 需由部署方在“关闭轮转/保留完整历史”时开启；默认开启会与 `AUDIT_LOG_MAX_BYTES` 轮转冲突。
   - `AUDIT_REQUIRE_DURABLE=1` 默认未开启；未设 `AUDIT_LOG_FILE` 时默认仍只写内存+stderr（向后兼容），生产必须显式配置。
   - ~~`mcp-server` 当前未暴露 revoke/freeze MCP 工具~~ → **任务 6 已关闭**：新增 `smart_account_revoke_session`/`smart_account_freeze`/`smart_account_unfreeze`，复用已注入审计的 `ChainConnection` 并在广播前做 `assertAuditWritable()` + 角色签名校验。**任务 3 补充**：`ChainConnection` 7 个链上特权操作（register/revoke/pause/resume/freeze/unfreeze/emergencyReduceLimit）已改为广播前写审计（sink 抛错/返回 ok:false 即拒绝广播，fail-closed），`server.js` 恢复的连接已注入 `recordAudit`；生产启动增加 `assertAuditProductionReady`（`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 缺项拒绝启动）。
-  - 任务 6 残余：MCP server 仍是受信运维通道（任何能调用工具的客户端都能触发服务端持有 owner/emergency 签名，未加独立调用方认证/二次审批）；`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口；`AUDIT_CHECKPOINT_WRITE_FAILED` 语义不变。**任务 9 部分关闭**：新增 `mcp-server/src/brake-approval.js`，特权工具在非 local/配置保护 env/生产严格模式下必须提供 `callerToken`（匹配 `MCP_BRAKE_CALLER_TOKEN`，常量时间比较）与独立审批人的单次 EIP-191 签名审批（绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt；审批人地址不得等于 owner/emergency；TTL 默认 5 分钟上限 1 小时；nonce 防重放；审计/响应记录 callerId/approvalNonce）；生产严格启动 preflight 缺 `MCP_BRAKE_APPROVER_ADDRESS` 或 `MCP_BRAKE_CALLER_TOKEN` 拒绝启动。残余：已用 nonce 仅存进程内存（多实例需共享 nonce 存储）；callerToken 经工具参数传递（HTTP/网关部署应改用 mTLS/transport 鉴权）；审批人密钥托管/审批 UI/轮换未部署；本地 local 无保护 env 时仍保留 legacy 单控（开发模式）；**任务 10 已补齐** `smart_account_pause` / `smart_account_resume` / `smart_account_emergency_reduce_limit` 工具入口（同一认证+审批+审计包装；reduce 审批绑定 sessionId 与 maxPerTx/maxDaily params；提高上限由合约 `SelfEscalationRejected` 拒绝）；**任务 12 已补**审批 nonce 持久化/共享存储 `MCP_BRAKE_NONCE_STORE_FILE`（SQLite `BEGIN IMMEDIATE` 唯一消费 + 过期清理 + fail-closed；生产严格 preflight 强制要求，覆盖同机多实例/重启防重放）；残余为跨主机集中式 nonce 存储（Redis/DB）未实现、callerToken 经工具参数（HTTP/网关应改 mTLS/transport 鉴权）、审批人密钥托管/审批 UI/轮换未部署、本地 local 无保护 env 保留 legacy 单控（且无 nonce file 时退回进程内存）。
+  - 任务 6 残余：MCP server 仍是受信运维通道（任何能调用工具的客户端都能触发服务端持有 owner/emergency 签名，未加独立调用方认证/二次审批）；`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口；`AUDIT_CHECKPOINT_WRITE_FAILED` 语义不变。**任务 9 部分关闭**：新增 `mcp-server/src/brake-approval.js`，特权工具在非 local/配置保护 env/生产严格模式下必须提供 `callerToken`（匹配 `MCP_BRAKE_CALLER_TOKEN`，常量时间比较）与独立审批人的单次 EIP-191 签名审批（绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt；审批人地址不得等于 owner/emergency；TTL 默认 5 分钟上限 1 小时；nonce 防重放；审计/响应记录 callerId/approvalNonce）；生产严格启动 preflight 缺 `MCP_BRAKE_APPROVER_ADDRESS` 或 `MCP_BRAKE_CALLER_TOKEN` 拒绝启动。残余：已用 nonce 仅存进程内存（多实例需共享 nonce 存储）；callerToken 经工具参数传递（HTTP/网关部署应改用 mTLS/transport 鉴权）；审批人密钥托管/审批 UI/轮换未部署；本地 local 无保护 env 时仍保留 legacy 单控（开发模式）；**任务 10 已补齐** `smart_account_pause` / `smart_account_resume` / `smart_account_emergency_reduce_limit` 工具入口（同一认证+审批+审计包装；reduce 审批绑定 sessionId 与 maxPerTx/maxDaily params；提高上限由合约 `SelfEscalationRejected` 拒绝）；**任务 12/13 已补**审批 nonce 共享存储：`MCP_BRAKE_NONCE_STORE_FILE`（SQLite 同机持久化）与 `MCP_BRAKE_NONCE_STORE_REDIS_URL`（跨主机 Redis Lua ZSET 原子唯一消费 + 过期清理 + 键 TTL + fail-closed），生产严格 preflight 要求二者恰好配置其一；残余为真实 Redis 服务/集群集成与持久化/故障切换演练未验证、callerToken 经工具参数（HTTP/网关应改 mTLS/transport 鉴权）、审批限流/审批人密钥托管/审批 UI/轮换未部署、本地 local 无保护 env 保留 legacy 单控（且无上述存储配置时退回进程内存）。
   - `AUDIT_CHECKPOINT_WRITE_FAILED` 发生时事件已持久化（`persisted:true`），调用方会收到错误但文件已包含该记录；需按错误详情与重试幂等键处理。

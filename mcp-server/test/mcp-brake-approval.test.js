@@ -74,6 +74,7 @@ const savedEnv = {};
 const BRAKE_ENV_KEYS = [
   'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_CALLER_ID',
   'MCP_BRAKE_APPROVAL_TTL_MS', 'MCP_BRAKE_REQUIRE_APPROVAL', 'MCP_BRAKE_NONCE_STORE_FILE',
+  'MCP_BRAKE_NONCE_STORE_REDIS_URL',
 ];
 const NONCE_TMP_DIR = mkdtempSync(join(tmpdir(), 'brake-nonce-'));
 const NONCE_DB_FILE = join(NONCE_TMP_DIR, 'nonces.sqlite');
@@ -102,6 +103,7 @@ beforeEach(() => {
   process.env.MCP_BRAKE_CALLER_ID = CALLER_ID;
   process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
   delete process.env.MCP_BRAKE_APPROVAL_TTL_MS;
+  delete process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL;
 });
 
 after(async () => {
@@ -675,14 +677,14 @@ test('[任务12] SQLite 共享 nonce 存储：跨实例/重启持久化防重放
   const now = Date.now();
   const env = { MCP_BRAKE_NONCE_STORE_FILE: file };
   try {
-    const first = consumeBrakeApprovalNonce({
+    const first = await consumeBrakeApprovalNonce({
       nonce: 'shared-nonce-01', expiresAt: now + 60_000, now, env, memoryStore: new Map(),
     });
     assert.equal(first.ok, true);
     assert.equal(first.store, 'sqlite');
 
     // 全新的 memoryStore 仍拒绝：防重放依赖持久化 SQLite 而不是进程内存
-    assert.throws(
+    await assert.rejects(
       () => consumeBrakeApprovalNonce({
         nonce: 'shared-nonce-01', expiresAt: now + 60_000, now, env, memoryStore: new Map(),
       }),
@@ -699,13 +701,13 @@ test('[任务12] SQLite 共享 nonce 存储：跨实例/重启持久化防重放
     }
 
     // 过期 nonce 在下次消费时清理：过期后同 nonce 可重新使用（旧审批本身已过期）
-    consumeBrakeApprovalNonce({ nonce: 'expire-nonce-01', expiresAt: now + 10, now, env });
-    consumeBrakeApprovalNonce({ nonce: 'later-nonce-01', expiresAt: now + 1000, now: now + 20, env });
-    const reused = consumeBrakeApprovalNonce({ nonce: 'expire-nonce-01', expiresAt: now + 1000, now: now + 20, env });
+    await consumeBrakeApprovalNonce({ nonce: 'expire-nonce-01', expiresAt: now + 10, now, env });
+    await consumeBrakeApprovalNonce({ nonce: 'later-nonce-01', expiresAt: now + 1000, now: now + 20, env });
+    const reused = await consumeBrakeApprovalNonce({ nonce: 'expire-nonce-01', expiresAt: now + 1000, now: now + 20, env });
     assert.equal(reused.ok, true);
 
     // 存储路径不可用（目录）→ APPROVAL_STORE_UNAVAILABLE fail-closed
-    assert.throws(
+    await assert.rejects(
       () => consumeBrakeApprovalNonce({ nonce: 'fail-nonce-01', expiresAt: now + 1000, now, env: { MCP_BRAKE_NONCE_STORE_FILE: dir } }),
       (e) => e.code === 'APPROVAL_STORE_UNAVAILABLE',
     );
@@ -728,6 +730,25 @@ test('[任务12] SQLite 共享 nonce 存储：跨实例/重启持久化防重放
       process.env.MCP_BRAKE_NONCE_STORE_FILE = savedFile;
     }
 
+    // 任务 13：Redis nonce 存储不可达时处理器路径同样在广播前 fail-closed
+    const savedFileForRedis = process.env.MCP_BRAKE_NONCE_STORE_FILE;
+    process.env.MCP_BRAKE_NONCE_STORE_FILE = '';
+    process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL = 'redis://127.0.0.1:1';
+    try {
+      const { approval } = await signApproval({
+        action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+      });
+      const out = await callTool('smart_account_freeze', {
+        accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval,
+      });
+      assert.equal(out.isError, true, JSON.stringify(out));
+      assert.equal(out.code, 'APPROVAL_STORE_UNAVAILABLE');
+      assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+    } finally {
+      process.env.MCP_BRAKE_NONCE_STORE_FILE = savedFileForRedis;
+      delete process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL;
+    }
+
     // 直接使用 sqlite 消费入口的必需错误映射
     assert.throws(
       () => consumeSqliteBrakeApprovalNonce('', 'n-1', now + 1000, now),
@@ -746,6 +767,7 @@ test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配
     'AUDIT_PRODUCTION_STRICT', 'AUDIT_LOG_FILE', 'AUDIT_REQUIRE_DURABLE',
     'AUDIT_ANCHOR_INTERVAL_MS', 'AUDIT_ANCHOR_CONTRACT', 'AUDIT_ANCHOR_ARTIFACT',
     'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_NONCE_STORE_FILE',
+    'MCP_BRAKE_NONCE_STORE_REDIS_URL',
   ];
   const backup = {};
   for (const k of keys) backup[k] = process.env[k];
@@ -759,6 +781,7 @@ test('[任务9] 生产严格启动 preflight：审计合法但缺刹车保护配
     delete process.env.MCP_BRAKE_APPROVER_ADDRESS;
     delete process.env.MCP_BRAKE_CALLER_TOKEN;
     delete process.env.MCP_BRAKE_NONCE_STORE_FILE;
+    delete process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL;
     let caught;
     try {
       createServer();
