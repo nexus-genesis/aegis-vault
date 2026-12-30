@@ -1,4 +1,4 @@
-# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~8 补充）
+# SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~9 补充）
 
 > 日期：2026-12-30
 > 分支：`security/p0-remediation`（本地提交；任务 3 及之前与任务 4/5 已推送至 `origin/security/p0-remediation`，任务 6 为本地提交）
@@ -32,7 +32,7 @@
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
-| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
+| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口；特权刹车工具无调用方认证/二次审批 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产 preflight 强制配置；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`brake-approval.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`mcp-brake-approval.test.js`（8）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
 
 ## 2. 逐项修改前后
 
@@ -134,6 +134,19 @@
   - **诚实边界**：新增 devDependency `fengari` 仅用于测试时在真实 Lua VM 中执行脚本，配合内存 Redis 命令模拟器验证（GET/SET）；**未连接真实 Redis 服务/集群/哨兵**，未验证 AOF/RDB 持久化、主从切换、网络超时重试与监控；单 key 全局状态为原子性优先的参考实现，高数据量需按租户分片；state JSON 历史记录不自动清理。R-P0-3 现实部署集成验证前仍打开。
 - **测试**：新增 `packages/guardrail-x402/test/redis-ledger.test.js` **7/7 pass**（状态机/幂等/部分结算/TTL 与参考实现一致；两客户端并发 10×300 max=1000 恰好 3 笔成功、pending=900；并发同幂等键只落 1 笔且 settle 后仍去重；超过 MAX_SAFE_INTEGER 金额任意精度与跨日额度重置；非法转换/ID 碰撞/超预占/release 兼容；guardrail 注入两 Redis 账本实例并发评估仅 1 个 ALLOW；Redis 异常/非法 JSON/非字符串/输入非法/关闭后 fail-closed）。`guardrail-x402` 全量 **72/72 pass**；根 Node 全量 **857/857 pass**（任务 8 后实测）。
 
+#### 任务 9 补充：MCP 特权刹车工具调用方认证 + 二次审批（P1-5 / R-P1-5-REVOKE）
+
+- **修改前**：任何能调用 MCP `smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze` 的客户端都能驱动服务端持有的 owner/emergency 私钥广播链上刹车交易；没有调用方认证，也没有独立第二人审批/参数绑定/防重放。
+- **修改后**（新增 `mcp-server/src/brake-approval.js`，接入 `mcp-server/src/server.js`）：
+  - **调用方认证**：`verifyBrakeCallerToken(args.callerToken, env)` 对 `MCP_BRAKE_CALLER_TOKEN` 做 sha256 摘要 `timingSafeEqual` 常量时间比较（最小长度 16；错误信息不回显 token）；本地审批记录 `callerId`（`MCP_BRAKE_CALLER_ID`）。
+  - **独立二次审批**：审批人地址 `MCP_BRAKE_APPROVER_ADDRESS`（运行时校验必须不同于该账户 `owner`/`emergencyKey`，否则 `APPROVER_IS_OPERATION_KEY`）对固定绑定消息做 EIP-191 personal_sign 签名。消息 `buildBrakeApprovalMessage` 逐行绑定：`aegis-brake-approval-v1`、`action`（revoke_session/freeze/unfreeze）、`accountId`、`contractAddress`、`actor`（owner/emergency）、`sessionId`（规范化 0x 小写）、一次性 `nonce`、`expiresAt`。`verifyBrakeApproval` 校验签名者、参数绑定、过期（`APPROVAL_EXPIRED`）与 TTL 上限（`MCP_BRAKE_APPROVAL_TTL_MS`，默认 5 分钟、上限 1 小时，超限 `APPROVAL_TTL_TOO_LONG`）；`consumeBrakeApproval` 在验证后、任何广播 await 之前同步消费 nonce（重放 `APPROVAL_REPLAYED`）。
+  - **强制策略**：`isBrakeProtectionRequired(env, profile)` 在非 local profile、任一保护 env 已配置、`MCP_BRAKE_REQUIRE_APPROVAL=1`、`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 时强制认证+审批；仅 `CHAIN_PROFILE=local` 且未配置任何保护 env 且非生产时保留 legacy 单控路径（开发兼容，既有任务 6 本地测试不变）。
+  - **生产启动 preflight**：`assertBrakeProtectionReady()` 在 `NODE_ENV=production` / `AUDIT_PRODUCTION_STRICT=1` 下与审计 preflight 一起执行；缺/非法 `MCP_BRAKE_APPROVER_ADDRESS`、缺/过短 `MCP_BRAKE_CALLER_TOKEN`、非法 TTL 时抛 `BRAKE_PROTECTION_CONFIG_INVALID` 拒绝启动。
+  - **审计/响应关联**：触发保护时，刹车完成/失败审计与响应增加 `callerId` / `approvalNonce`（不记录 token/审批签名原文），维持原有 `txId` / `authorizationId` / `eventType`。
+  - **工具 schema**：三个工具增加 `callerToken` 与 `approval { nonce, expiresAt, signature }` 参数描述。
+  - **诚实边界**：已消费 nonce 存于当前 MCP server 进程内存，仅单进程防重放；多实例/重启后的跨进程重放防护需集中式 nonce 存储（Redis/DB），本轮未实现；callerToken 经工具参数传递（stdio 无 transport header），HTTP/网关部署应改用 mTLS/transport 鉴权并避免长期 token 进入 LLM 上下文；审批人密钥托管/独立审批 UI/轮换属部署工作，未接真实审批系统；`pause`/`resume`/`emergencyReduceLimit` 仍无 MCP 工具入口。
+- **测试**：新增 `mcp-server/test/mcp-brake-approval.test.js` **8/8 pass**（preflight 配置枚举/强制策略/callerToken 不泄露；审批参数绑定/过期/TTL/错审批人/审批人等于操作密钥/重放；freeze 缺/错 token/审批广播前拒绝；合法 freeze 成功 + 审计 callerId/approvalNonce + 重放拒绝且仅 1 次成功审计；revoke 审批绑定 sessionId/actor 错配拒绝 + 合法成功；生产严格启动缺刹车配置拒绝）。`mcp-server` 全量 **297/297 pass**；根 Node 全量 **865/865 pass**（任务 9 后实测）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -178,5 +191,5 @@
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 8 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 9 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

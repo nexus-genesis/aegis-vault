@@ -22,7 +22,7 @@
 
 ## 当前状态摘要
 
-- 本轮为内部安全整改：Node（857/857，含任务 6 MCP 刹车工具、任务 7 外部 KMS/HSM 签名适配器 mock 测试、任务 8 Redis Lua 跨主机账本适配器 mock 测试）与 Solidity（108/108）修复均达到 **IMPLEMENTED + TESTED（本地）**；任务 7 未接入真实 KMS/HSM，本地 `spawnSigner` 父进程失陷仍 NOT ADDRESSED；任务 8 未连接真实 Redis 服务/集群，生产持久化/故障切换未验证；Solana Program/PDA 源码通过 23/23 Rust 单元测试但未 runtime E2E/未部署（仍 `off-chain-soft`）；
+- 本轮为内部安全整改：Node（865/865，含任务 6 MCP 刹车工具、任务 7 外部 KMS/HSM 签名适配器 mock 测试、任务 8 Redis Lua 跨主机账本适配器 mock 测试、任务 9 MCP 刹车认证/二次审批本地测试）与 Solidity（108/108）修复均达到 **IMPLEMENTED + TESTED（本地）**；任务 7 未接入真实 KMS/HSM，本地 `spawnSigner` 父进程失陷仍 NOT ADDRESSED；任务 8 未连接真实 Redis 服务/集群，生产持久化/故障切换未验证；任务 9 已消费 nonce 仅进程内存（多实例需共享存储），callerToken 经工具参数传递、审批人密钥托管/审批 UI 未部署；Solana Program/PDA 源码通过 23/23 Rust 单元测试但未 runtime E2E/未部署（仍 `off-chain-soft`）；
   工具链为 pinned solc 0.8.24 + 临时 Foundry v1.11.0、临时 MSYS2 MinGW + Rust GNU 工具链（CI 需固定）；外部独立评审未完成。
 - **不得**将当前 aegis-vault 状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
 - 历史问题编号 SEC-001 ~ SEC-011 及其“已修复/进行中”标记仅用于旧 L1 代码历史追溯；

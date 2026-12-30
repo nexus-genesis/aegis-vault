@@ -15,7 +15,7 @@
 | `aegis-chain-eth` | 92 | 16（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5） | 108 | 108 | 0 |
 | `mcp-server` 审计/轮转子集 | 48 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 74 | 74 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
-| `mcp-server` 全量 | 263 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 289 | 289 | 0 |
+| `mcp-server` 全量 | 263 | 34（P1-5 14 + 任务3 5 + 任务6 7 + 任务9 8） | 297 | 297 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
@@ -27,6 +27,7 @@
 - **任务 6（2026-12-30）**：MCP 刹车工具入口 `smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze`，owner/emergency 角色签名校验、审计广播前 fail-closed、`CooldownActive` 透传、会话 revoked 元数据持久化；新增 `mcp-smart-account-brakes.test.js` **7 个用例**；`mcp-server` 全量 **289/289 pass**，root Node 全量 **842/842 pass**。
 - **任务 7（2026-12-30）**：外部 KMS/HSM 签名适配器 `external-signer.js`（无 envelope/password/私钥入进程、HTTP provider TLS/token、签名本地验签 fail-closed、通道守卫）+ **8 个 mock 测试**；`packages/agent-keys` 全量 **184/184 pass**，root Node 全量 **850/850 pass**；仅 mock provider，未接真实 KMS/HSM，本地 `spawnSigner` 父进程失陷仍 NOT ADDRESSED。备注：全量回归首次运行遇到既有 `guardrail-x402` 共享 SQLite 并发打开偶发 `database is locked`（fail-closed 抛错，1/65 失败）；立即重跑该包 **65/65**、随后根全量 **850/850 pass**，本轮未改动该无关模块。
 - **任务 8（2026-12-30）**：跨主机共享预算账本适配器 `createRedisSpendLedger`（`src/redis-ledger.js`，单 key 状态 + Redis 服务端 Lua 原子 `EVAL`，任意精度十进制金额，fail-closed）+ **7 个测试**（用 `fengari` 真实 Lua VM + 内存 Redis GET/SET 模拟器执行适配器 Lua 脚本，验证并发不超卖/幂等/状态机/大额精度/guardrail 集成/异常 fail-closed）；`guardrail-x402` 全量 **72/72 pass**，root Node 全量 **857/857 pass**；**未连接真实 Redis 服务/集群**，R-P0-3 生产集成验证仍打开。
+- **任务 9（2026-12-30）**：MCP 特权刹车工具调用方认证 + 二次审批（`mcp-server/src/brake-approval.js` + `server.js`）：`callerToken` 常量时间认证、独立审批人 EIP-191 签名绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt、TTL 上限、nonce 防重放、审批人不得等于 owner/emergency、生产严格启动 preflight、审计/响应记录 callerId/approvalNonce；**8 个测试**；`mcp-server` 全量 **297/297 pass**，root Node 全量 **865/865 pass**；残余：nonce 仅进程内存单进程防重放、callerToken 走工具参数（HTTP 应改 transport 鉴权）、审批人密钥托管/审批 UI 未部署、本地开发无保护 env 保持 legacy。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -121,6 +122,7 @@ node scripts/check-guardrail-examples.mjs
 | P1-1 威胁模型 | `SIGNER_SECURITY_MODEL` 标记父进程失陷为 `not-addressed`、`kmsBacked:false`；源码不再出现 "Addressed: Parent process fully compromised" | PASS（4/4） |
 | P1-1 防泄漏 | 密码/长 hex 脱敏；错误 init 不回显密码；失败时杀死 worker 不留孤儿 | PASS |
 | 跨主机共享预算账本（任务 8） | `redis-ledger.test.js`：真实 Lua 脚本经 fengari + 内存 Redis 模拟器执行；两客户端并发 10×300(max=1000) 仅 3 笔成功、并发同幂等键仅 1 笔、状态机/部分结算/TTL/超预占拒绝/release、大额 >MAX_SAFE_INTEGER 精度、guardrail 注入并发仅 1 ALLOW、Redis 异常/非法响应 fail-closed | PASS（7/7）；**未接真实 Redis 服务/集群** |
+| MCP 刹车调用方认证/二次审批（任务 9） | `mcp-brake-approval.test.js`：preflight 缺项/强制策略；callerToken 缺失/错误/不泄露；审批签名参数绑定、过期、TTL 过长、错审批人、审批人等于操作密钥、重放；freeze 缺/错 token/审批广播前拒绝；合法 freeze 成功 + 审计 callerId/approvalNonce + 重放拒绝仅 1 次成功审计；revoke sessionId/actor 错配拒绝 + 合法成功；生产严格启动缺配置拒绝 | PASS（8/8）；残余：nonce 仅进程内存单实例防重放，未接集中存储/审批 UI |
 | P1-1 外部 KMS/HSM 适配（任务 7） | `external-signer.js`：无 envelope/password/privateKey 的 handle；mock remote signer 签发并本地 ML-DSA 验签；signMessage 拒绝 hash/asset-intent；signIntent 金额绑定与策略 fail-closed；错密钥拒绝；HTTP TLS 边界/401 不泄露 token/超时；close 拒绝 | PASS（`security-external-signer.test.js` 8/8）；仅 mock provider，未接真实 KMS/HSM，R-P1-1 仍打开 |
 | P1-2 PQC 身份（任务 4） | 链下 `RootIdentityRecord` ML-DSA 签名/验签（字段篡改/时间窗/supersedes/派生地址一致）5 用例；独立 `RootIdentityRegistry` 注册/轮换/撤销/权限/时间窗 11 用例；不改 `SmartAccount`；链上不验 ML-DSA、受信 `registryKey` | PASS（chain-eth `security-root-identity.test.js` 5/5 + Solidity `RootIdentityRegistryTest` 11/11）；诚实边界见评估文档 §5.3 |
 | P1-3 空白白名单 | guardrail-x402：未配置(requireScoping)拒绝、`[]`拒绝、`['*']`开放、显式白名单；chain-eth：缺失/空数组拒绝、`['*']`开放、显式白名单 | PASS（guardrail 4 + chain-eth 4） |
@@ -167,7 +169,7 @@ mcp-server audit/rotation subset + brakes: tests 85, pass 85, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + mcp-smart-account-brakes 7 + metrics-sprint7 11）
 mcp-server full: tests 289, pass 289, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 857, pass 857, fail 0
+root npm test 汇总: tests 865, pass 865, fail 0
 contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 108, pass 108, fail 0
   （AuditAnchor 7 + IntentVerifier 8 + RootIdentityRegistry 11 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 contracts/solana/aegis-guard (cargo test, GNU target + MSYS2 gcc): tests 23, pass 23, fail 0

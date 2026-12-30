@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 289/289 pass（审计/轮转+刹车工具 85/85）、root 857/857（含任务 7 外部 KMS/HSM 适配器 8 例、任务 8 Redis 跨主机账本 7 例）、Solidity 108/108、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 289/289 pass（审计/轮转+刹车工具 85/85）、root 865/865（含任务 7 外部 KMS/HSM 适配器 8 例、任务 8 Redis 跨主机账本 7 例、任务 9 MCP 刹车认证/二次审批 8 例）、Solidity 108/108、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署
@@ -89,7 +89,7 @@
   - 多次轮转后 `.1` 旧卷**头部不可验**（更旧卷已删除，保留期边界）；当前卷（活跃审计面）始终严格校验。
   - 多进程并发 append 同一 `AUDIT_LOG_FILE`：**P1-5（第四轮）已补原子目录锁 + 锁内重读尾续链参考实现**（`audit-log.js`），但仅保证共享文件系统原子 `mkdir` 语义、属单机/共享卷参考实现；生产高并发/NFS 弱一致场景仍需集中式 append-only 存储适配器（详见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-LOCK）。
   - **P1-5 补充（2026-12-30，第四轮）**：已关闭/部分关闭项——事件 `eventId/seq/agentId/authorizationId/txId/eventType` 字段、重复事件拒绝、写失败抛 `AuditError`（不推进链）、`assertAuditWritable` 关键操作预检、`verifyAuditIntegrity`（checkpoint/跨卷/seq/eventId 检测修改/删除/插入/重排/乱序）、`verifyAuditAgainstAnchors({strictTail})` 严格截断告警、多实例文件锁、SmartAccount 撤销/冻结审计钩子（fail-closed）；测试 `audit-integrity-p1-5.test.js`（14）与 `security-audit-hook.test.js`（2）。
-  - **P1-5 仍打开（未闭环）**：本地 checkpoint 与日志同目录（可被同权限攻击者同时删除）→ 需生产开启链上锚定/集中收集游标；`AuditAnchor` 锚定服务默认关闭、anchoringKey 托管未在 KMS；`AUDIT_REQUIRE_DURABLE` 默认关。**任务 3 已补**：`ChainConnection` 7 个链上特权操作广播前审计（fail-closed）、`server.js` 注入统一 `recordAudit`、生产启动 `assertAuditProductionReady` 缺项拒绝启动。**任务 6 已补**：`smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze` MCP 工具（owner/emergency 角色签名校验、非 local 拒绝私钥参数、广播前 `assertAuditWritable`、完成/失败审计、session revoked 元数据持久化）；残余：MCP 工具调用方无独立认证/二次审批，`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口。以上见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-*。
+  - **P1-5 仍打开（未闭环）**：本地 checkpoint 与日志同目录（可被同权限攻击者同时删除）→ 需生产开启链上锚定/集中收集游标；`AuditAnchor` 锚定服务默认关闭、anchoringKey 托管未在 KMS；`AUDIT_REQUIRE_DURABLE` 默认关。**任务 3 已补**：`ChainConnection` 7 个链上特权操作广播前审计（fail-closed）、`server.js` 注入统一 `recordAudit`、生产启动 `assertAuditProductionReady` 缺项拒绝启动。**任务 6 已补**：`smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze` MCP 工具（owner/emergency 角色签名校验、非 local 拒绝私钥参数、广播前 `assertAuditWritable`、完成/失败审计、session revoked 元数据持久化）；**任务 9 已补**：调用方 `callerToken` 常量时间认证 + 独立审批人单次 EIP-191 签名二次审批（绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt，TTL 上限、防重放、审批人不得等于 owner/emergency、生产严格启动 preflight、审计/响应记录 callerId/approvalNonce）；残余：nonce 仅进程内存单实例防重放（多实例需共享存储）、callerToken 走工具参数（HTTP/网关应改 transport/mTLS 鉴权）、审批人密钥托管/审批 UI/轮换未部署、本地 local 无保护 env 保留 legacy 单控，`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口。以上见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-*。
 
 ### GAP-003 — PQC 根身份链上注册/轮换/撤销缺失（部分闭环：任务 4 方案 B 已实现；链上 PQC 验签仍 Open）
 

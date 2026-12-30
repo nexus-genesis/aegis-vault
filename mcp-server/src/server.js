@@ -70,6 +70,13 @@ import {
   __resetAuditForTest,
 } from './audit-log.js';
 import {
+  isBrakeProtectionRequired,
+  verifyBrakeCallerToken,
+  verifyBrakeApproval,
+  consumeBrakeApproval,
+  assertBrakeProtectionReady,
+} from './brake-approval.js';
+import {
   incr,
   snapshot,
   logStructured,
@@ -222,6 +229,9 @@ let lastPolicyFingerprint = null;
 // maxDaily. Single-process semantics; multi-instance shared state is Sprint 6.
 const dailyCumulativeStore = createDailyCumulativeStore();
 
+// 任务 9：MCP 特权刹车工具二次审批已消费 nonce（单进程防重放；多实例需共享存储）。
+const brakeApprovalConsumed = new Map();
+
 /**
  * Test-only read-only session view (no secret material). Lets the suite assert
  * P0-2 invariants: after a successful signer spawn the password must be gone,
@@ -244,6 +254,7 @@ export function __resetSmartAccountForTest() {
   simulationLog.clear();
   lastPolicyFingerprint = null;
   dailyCumulativeStore.reset();
+  brakeApprovalConsumed.clear();
   __resetAuditForTest();
   __resetMetricsForTest();
   __resetTxLedgerForTest();
@@ -600,6 +611,36 @@ async function resolvePrivilegedSigner(env, entry, role, keyParam) {
     throw err;
   }
   return wallet.connect(env.provider);
+}
+
+/**
+ * 任务 9：特权刹车调用方认证 + 二次审批。
+ * - 非 local / 配置保护 env / 生产严格模式：必须同时验证 callerToken 与独立审批人签名；
+ * - 审批 nonce 验证后同步消费（在后续 await 之前），防止并发重放；
+ * - 本地开发（CHAIN_PROFILE=local 且未配置任何保护 env 且非生产）保留 legacy 单控路径。
+ */
+function authorizeBrakeCall({ env, entry, args, action, actor, sessionId }) {
+  if (!isBrakeProtectionRequired(process.env, env.profile)) {
+    return { required: false, callerId: null, approvalNonce: null, approver: null };
+  }
+  const caller = verifyBrakeCallerToken(args?.callerToken, process.env);
+  const approval = verifyBrakeApproval({
+    approval: args?.approval,
+    action,
+    accountId: entry.accountId,
+    contractAddress: entry.contractAddress,
+    actor,
+    sessionId: sessionId || '',
+    env: process.env,
+    forbiddenAddresses: [entry.owner, entry.emergencyKey],
+  });
+  consumeBrakeApproval(approval.nonce, approval.expiresAt, brakeApprovalConsumed);
+  return {
+    required: true,
+    callerId: caller.callerId,
+    approvalNonce: approval.nonce,
+    approver: approval.approver,
+  };
 }
 
 function toolFailure(message, extra = {}) {
@@ -1469,6 +1510,12 @@ async function handleSmartAccountRevokeSession(args) {
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
+  let auth;
+  try {
+    auth = authorizeBrakeCall({ env, entry, args, action: 'revoke_session', actor, sessionId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
   let signer;
   try {
     signer = await resolvePrivilegedSigner(env, entry, actor, actor === 'owner' ? args?.owner : args?.emergencyKey);
@@ -1489,6 +1536,7 @@ async function handleSmartAccountRevokeSession(args) {
       tool: 'smart_account_revoke_session', ok: false, accountId: entry.accountId, sessionId,
       actor, errorName: res.errorName ?? null, error, reason: res.reason ?? null,
       broadcaster: signer.address, txHash: res.txHash ?? null,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
       eventType: 'session.revoke', agentId: targetSession?.agentId ?? null,
       authorizationId: sessionId, txId: res.txHash ?? null,
     });
@@ -1506,6 +1554,7 @@ async function handleSmartAccountRevokeSession(args) {
   recordAudit({
     tool: 'smart_account_revoke_session', ok: true, accountId: entry.accountId, sessionId,
     actor, broadcaster: signer.address, txHash: res.txHash,
+    ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
     eventType: 'session.revoke', agentId: targetSession?.agentId ?? null,
     authorizationId: sessionId, txId: res.txHash ?? null,
   });
@@ -1514,6 +1563,7 @@ async function handleSmartAccountRevokeSession(args) {
     content: [{ type: 'text', text: JSON.stringify({
       success: true, onChain: true, accountId: entry.accountId, sessionId,
       actor, revokedBy: signer.address, txHash: res.txHash,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
     }, null, 2) }],
   };
 }
@@ -1529,6 +1579,12 @@ async function handleSmartAccountFreeze(args) {
   let entry;
   try {
     entry = selectSmartAccountEntry({ accountId: args?.accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let auth;
+  try {
+    auth = authorizeBrakeCall({ env, entry, args, action: 'freeze', actor: 'emergency', sessionId: '' });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1551,6 +1607,7 @@ async function handleSmartAccountFreeze(args) {
       tool: 'smart_account_freeze', ok: false, accountId: entry.accountId,
       errorName: res.errorName ?? null, error, reason: res.reason ?? null,
       broadcaster: signer.address, txHash: res.txHash ?? null,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
       eventType: 'account.freeze', txId: res.txHash ?? null,
     });
     return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
@@ -1563,6 +1620,7 @@ async function handleSmartAccountFreeze(args) {
   recordAudit({
     tool: 'smart_account_freeze', ok: true, accountId: entry.accountId,
     broadcaster: signer.address, txHash: res.txHash, frozen: accountFrozen,
+    ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
     eventType: 'account.freeze', txId: res.txHash ?? null,
   });
   logStructured('smart_account_freeze', { ok: true, accountId: entry.accountId, txHash: res.txHash, broadcaster: signer.address });
@@ -1570,6 +1628,7 @@ async function handleSmartAccountFreeze(args) {
     content: [{ type: 'text', text: JSON.stringify({
       success: true, onChain: true, accountId: entry.accountId,
       frozen: accountFrozen, broadcaster: signer.address, txHash: res.txHash,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
     }, null, 2) }],
   };
 }
@@ -1585,6 +1644,12 @@ async function handleSmartAccountUnfreeze(args) {
   let entry;
   try {
     entry = selectSmartAccountEntry({ accountId: args?.accountId });
+  } catch (err) {
+    return toolFailure(err.message, { code: err.code ?? null });
+  }
+  let auth;
+  try {
+    auth = authorizeBrakeCall({ env, entry, args, action: 'unfreeze', actor: 'owner', sessionId: '' });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1607,6 +1672,7 @@ async function handleSmartAccountUnfreeze(args) {
       tool: 'smart_account_unfreeze', ok: false, accountId: entry.accountId,
       errorName: res.errorName ?? null, error, reason: res.reason ?? null,
       broadcaster: signer.address, txHash: res.txHash ?? null,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
       eventType: 'account.unfreeze', txId: res.txHash ?? null,
     });
     return chainErrorResponse(res, GENERIC_ERRORS.UNKNOWN_REVERT);
@@ -1619,6 +1685,7 @@ async function handleSmartAccountUnfreeze(args) {
   recordAudit({
     tool: 'smart_account_unfreeze', ok: true, accountId: entry.accountId,
     broadcaster: signer.address, txHash: res.txHash, frozen: accountFrozen,
+    ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
     eventType: 'account.unfreeze', txId: res.txHash ?? null,
   });
   logStructured('smart_account_unfreeze', { ok: true, accountId: entry.accountId, txHash: res.txHash, broadcaster: signer.address });
@@ -1626,6 +1693,7 @@ async function handleSmartAccountUnfreeze(args) {
     content: [{ type: 'text', text: JSON.stringify({
       success: true, onChain: true, accountId: entry.accountId,
       frozen: accountFrozen, broadcaster: signer.address, txHash: res.txHash,
+      ...(auth.required ? { callerId: auth.callerId, approvalNonce: auth.approvalNonce } : {}),
     }, null, 2) }],
   };
 }
@@ -2131,7 +2199,7 @@ const TOOLS = [
   // Smart Account — 刹车工具入口 (P1-5 任务 6: revoke / freeze / unfreeze)
   {
     name: 'smart_account_revoke_session',
-    description: 'Revoke a session on-chain (irreversible brake; INV-006). The owner or emergency role signs server-side: non-local profiles require CHAIN_OWNER_PK / CHAIN_EMERGENCY_PK and reject private-key tool params (T3.3 key isolation); CHAIN_PROFILE=local may pass owner/emergencyKey. Writes audit fail-closed before broadcast and records a completion audit entry with txHash.',
+    description: 'Revoke a session on-chain (irreversible brake; INV-006). The owner or emergency role signs server-side: non-local profiles require CHAIN_OWNER_PK / CHAIN_EMERGENCY_PK and reject private-key tool params (T3.3 key isolation); CHAIN_PROFILE=local may pass owner/emergencyKey. Task 9: non-local / configured / production requires callerToken (MCP_BRAKE_CALLER_TOKEN) AND a single-use offline approval signed by the independent approver (MCP_BRAKE_APPROVER_ADDRESS) bound to action/accountId/contractAddress/actor/sessionId/nonce/expiresAt. Writes audit fail-closed before broadcast and records a completion audit entry with txHash, callerId and approvalNonce.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2140,29 +2208,62 @@ const TOOLS = [
         actor: { type: 'string', enum: ['owner', 'emergency'], description: "Signer role: 'owner' (default) or 'emergency' — both are allowed by the contract" },
         owner: { type: 'string', description: 'Owner private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
         emergencyKey: { type: 'string', description: 'Emergency private key for CHAIN_PROFILE=local only (used when actor=emergency; rejected in non-local profiles)' },
+        callerToken: { type: 'string', description: 'Task 9 caller authentication token matching server env MCP_BRAKE_CALLER_TOKEN (required when brake protection is enforced)' },
+        approval: {
+          type: 'object',
+          description: 'Task 9 independent dual-control approval: { nonce, expiresAt (epoch ms), signature } over buildBrakeApprovalMessage(action=revoke_session, accountId, contractAddress, actor, sessionId, nonce, expiresAt). Single-use; short TTL.',
+          properties: {
+            nonce: { type: 'string', description: 'Unique 8-128 char nonce [A-Za-z0-9._:-]; replay denied' },
+            expiresAt: { type: 'number', description: 'Expiry epoch milliseconds (must be > now and <= now + MCP_BRAKE_APPROVAL_TTL_MS)' },
+            signature: { type: 'string', description: '0x + 130 hex personal_sign signature from the independent approver address' },
+          },
+          required: ['nonce', 'expiresAt', 'signature'],
+        },
       },
       required: ['sessionId'],
     },
   },
   {
     name: 'smart_account_freeze',
-    description: 'Emergency brake: freeze the entire Smart Account on-chain (contract onlyEmergency, INV-006). The emergency role signs server-side (CHAIN_EMERGENCY_PK in non-local profiles; CHAIN_PROFILE=local may pass emergencyKey). Audited fail-closed before broadcast; unfreeze is owner-only after RECOVERY_COOLDOWN.',
+    description: 'Emergency brake: freeze the entire Smart Account on-chain (contract onlyEmergency, INV-006). The emergency role signs server-side (CHAIN_EMERGENCY_PK in non-local profiles; CHAIN_PROFILE=local may pass emergencyKey). Task 9: callerToken + single-use independent approver signature bound to action=freeze/accountId/contractAddress/actor=emergency are required when protection is enforced. Audited fail-closed before broadcast; unfreeze is owner-only after RECOVERY_COOLDOWN.',
     inputSchema: {
       type: 'object',
       properties: {
         accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
         emergencyKey: { type: 'string', description: 'Emergency private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+        callerToken: { type: 'string', description: 'Task 9 caller authentication token matching server env MCP_BRAKE_CALLER_TOKEN (required when brake protection is enforced)' },
+        approval: {
+          type: 'object',
+          description: 'Task 9 independent dual-control approval { nonce, expiresAt, signature } over buildBrakeApprovalMessage(action=freeze, accountId, contractAddress, actor=emergency, sessionId="", nonce, expiresAt). Single-use; short TTL.',
+          properties: {
+            nonce: { type: 'string', description: 'Unique 8-128 char nonce [A-Za-z0-9._:-]; replay denied' },
+            expiresAt: { type: 'number', description: 'Expiry epoch milliseconds (> now, <= now + MCP_BRAKE_APPROVAL_TTL_MS)' },
+            signature: { type: 'string', description: '0x + 130 hex personal_sign signature from the independent approver address' },
+          },
+          required: ['nonce', 'expiresAt', 'signature'],
+        },
       },
     },
   },
   {
     name: 'smart_account_unfreeze',
-    description: 'Lift an account freeze on-chain (owner only; the contract enforces RECOVERY_COOLDOWN = 1 hour and reverts CooldownActive until then). The owner role signs server-side (CHAIN_OWNER_PK in non-local profiles; CHAIN_PROFILE=local may pass owner). Audited fail-closed before broadcast.',
+    description: 'Lift an account freeze on-chain (owner only; the contract enforces RECOVERY_COOLDOWN = 1 hour and reverts CooldownActive until then). The owner role signs server-side (CHAIN_OWNER_PK in non-local profiles; CHAIN_PROFILE=local may pass owner). Task 9: callerToken + single-use independent approver signature bound to action=unfreeze/accountId/contractAddress/actor=owner are required when protection is enforced. Audited fail-closed before broadcast.',
     inputSchema: {
       type: 'object',
       properties: {
         accountId: { type: 'string', description: 'Optional Smart Account selector when multiple accounts exist in this MCP session' },
         owner: { type: 'string', description: 'Owner private key for CHAIN_PROFILE=local only (rejected in non-local profiles)' },
+        callerToken: { type: 'string', description: 'Task 9 caller authentication token matching server env MCP_BRAKE_CALLER_TOKEN (required when brake protection is enforced)' },
+        approval: {
+          type: 'object',
+          description: 'Task 9 independent dual-control approval { nonce, expiresAt, signature } over buildBrakeApprovalMessage(action=unfreeze, accountId, contractAddress, actor=owner, sessionId="", nonce, expiresAt). Single-use; short TTL.',
+          properties: {
+            nonce: { type: 'string', description: 'Unique 8-128 char nonce [A-Za-z0-9._:-]; replay denied' },
+            expiresAt: { type: 'number', description: 'Expiry epoch milliseconds (> now, <= now + MCP_BRAKE_APPROVAL_TTL_MS)' },
+            signature: { type: 'string', description: '0x + 130 hex personal_sign signature from the independent approver address' },
+          },
+          required: ['nonce', 'expiresAt', 'signature'],
+        },
       },
     },
   },
@@ -2335,6 +2436,8 @@ export function createServer() {
   // 缺项直接拒绝启动，不静默以“仅 stderr/内存审计”运行。
   if (process.env.NODE_ENV === 'production' || process.env.AUDIT_PRODUCTION_STRICT === '1') {
     assertAuditProductionReady();
+    // 任务 9：生产/严格模式必须同时配置调用方认证 + 独立二次审批，缺项拒绝启动。
+    assertBrakeProtectionReady();
   }
 
   const server = new Server(

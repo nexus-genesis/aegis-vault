@@ -381,11 +381,12 @@
   - 既有审计回归：`audit-hashchain.test.js`（11）、`audit-collector.test.js`（16）、`audit-anchor.test.js`（21）、`metrics-sprint7.test.js` 轮转用例；四个审计文件合计 **62 tests / 62 pass**（含新增 14），加轮转集成共 **73/73 pass**。
   - `packages/chain-eth/test/security-audit-hook.test.js`（2 个用例）：授权/撤销/冻结/暂停事件字段完整；审计回调失败时撤销/冻结/暂停不生效。
   - 任务 6 `mcp-server/test/mcp-smart-account-brakes.test.js`（7 个用例）：工具注册；错误角色 key 广播前拒绝；freeze 成功 + 链上 frozen=true + 审计完成事件 + owner 立即 unfreeze 返回 `CooldownActive` + 错角色 owner key 拒绝；owner revoke 链上 revoked=true + 审计；emergency revoke 成功；审计不可用时广播前拒绝；`serializeEntry` 持久化 revoked 元数据。
+  - 任务 9 `mcp-server/test/mcp-brake-approval.test.js`（8 个用例）：生产 preflight 配置枚举与强制策略；callerToken 认证不泄露 token；独立审批签名绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt、过期/TTL/错审批人/审批人等于 owner 或 emergency/重放；freeze 缺/错 token/审批广播前拒绝；合法 freeze 成功 + 审计 callerId/approvalNonce + 重放拒绝仅 1 次成功审计；revoke 审批 sessionId/actor 错配拒绝 + 合法成功；生产严格启动缺刹车配置拒绝启动。
 
 - **测试结果**
-  - `mcp-server` 审计/轮转 + 刹车工具相关：**85 tests，85 pass，0 fail**（原 78 + 任务 6 7）。
+  - `mcp-server` 审计/轮转 + 刹车工具相关：**93 tests，93 pass，0 fail**（原 78 + 任务 6 7 + 任务 9 8）。
   - `packages/chain-eth`：**108 tests，108 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5；重建 artifact 后基线失败消除）；Solidity 全量 **108/108 pass**（含任务 4 `RootIdentityRegistryTest` 11）。
-  - `mcp-server` 全量：**289 tests，289 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7）；root Node 全量 **842/842 pass**。
+  - `mcp-server` 全量：**297 tests，297 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9 `mcp-brake-approval.test.js` 8）；root Node 全量 **865/865 pass**。
 
 - **残余风险**
   - 多实例锁依赖共享文件系统原子 `mkdir`；不保证 NFS/对象存储等弱一致语义下的正确性，且串行写会限制吞吐；更适合作为单机/共享卷参考实现，生产建议改为集中式 append-only 存储（DB/Redis/日志服务）适配器。
@@ -393,5 +394,5 @@
   - `strictTail` 需由部署方在“关闭轮转/保留完整历史”时开启；默认开启会与 `AUDIT_LOG_MAX_BYTES` 轮转冲突。
   - `AUDIT_REQUIRE_DURABLE=1` 默认未开启；未设 `AUDIT_LOG_FILE` 时默认仍只写内存+stderr（向后兼容），生产必须显式配置。
   - ~~`mcp-server` 当前未暴露 revoke/freeze MCP 工具~~ → **任务 6 已关闭**：新增 `smart_account_revoke_session`/`smart_account_freeze`/`smart_account_unfreeze`，复用已注入审计的 `ChainConnection` 并在广播前做 `assertAuditWritable()` + 角色签名校验。**任务 3 补充**：`ChainConnection` 7 个链上特权操作（register/revoke/pause/resume/freeze/unfreeze/emergencyReduceLimit）已改为广播前写审计（sink 抛错/返回 ok:false 即拒绝广播，fail-closed），`server.js` 恢复的连接已注入 `recordAudit`；生产启动增加 `assertAuditProductionReady`（`NODE_ENV=production` 或 `AUDIT_PRODUCTION_STRICT=1` 缺项拒绝启动）。
-  - 任务 6 残余：MCP server 仍是受信运维通道（任何能调用工具的客户端都能触发服务端持有 owner/emergency 签名，未加独立调用方认证/二次审批）；`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口；`AUDIT_CHECKPOINT_WRITE_FAILED` 语义不变。
+  - 任务 6 残余：MCP server 仍是受信运维通道（任何能调用工具的客户端都能触发服务端持有 owner/emergency 签名，未加独立调用方认证/二次审批）；`pause`/`resume`/`emergencyReduceLimit` 尚无 MCP 工具入口；`AUDIT_CHECKPOINT_WRITE_FAILED` 语义不变。**任务 9 部分关闭**：新增 `mcp-server/src/brake-approval.js`，特权工具在非 local/配置保护 env/生产严格模式下必须提供 `callerToken`（匹配 `MCP_BRAKE_CALLER_TOKEN`，常量时间比较）与独立审批人的单次 EIP-191 签名审批（绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt；审批人地址不得等于 owner/emergency；TTL 默认 5 分钟上限 1 小时；nonce 防重放；审计/响应记录 callerId/approvalNonce）；生产严格启动 preflight 缺 `MCP_BRAKE_APPROVER_ADDRESS` 或 `MCP_BRAKE_CALLER_TOKEN` 拒绝启动。残余：已用 nonce 仅存进程内存（多实例需共享 nonce 存储）；callerToken 经工具参数传递（HTTP/网关部署应改用 mTLS/transport 鉴权）；审批人密钥托管/审批 UI/轮换未部署；本地 local 无保护 env 时仍保留 legacy 单控（开发模式）；`pause`/`resume`/`emergencyReduceLimit` 工具入口仍缺。
   - `AUDIT_CHECKPOINT_WRITE_FAILED` 发生时事件已持久化（`persisted:true`），调用方会收到错误但文件已包含该记录；需按错误详情与重试幂等键处理。
