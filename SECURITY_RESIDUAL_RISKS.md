@@ -11,14 +11,14 @@
 |---|---|---|---|---|
 | R-P1-1 | Signer Worker 无法抵御“父进程完全失陷” | 攻击者控制父进程时持有 envelope+password，可离线解密或驱动签名；KMS/HSM 未实现 | **NOT ADDRESSED**（已在代码/模型/报告如实标注） | 生产敏感密钥应托管于 KMS/HSM/独立硬件签名器；本轮仅做脱敏、错误回显修复、孤儿进程清理和诚实威胁模型 |
 | R-P1-2 | PQC 根身份未在链上注册/轮换/全局撤销；链上只认 secp256k1 `ecrecover` | 无法在链上证明 PQC 根派生或吊销根身份 | **SPECIFIED/评估**，未改协议 | 按评估方案 B 设计 `RootIdentityRecord`（PQC 公钥、derivationVersion、地址、有效期、supersedes、撤销、PQC 根签名）；需协议评审后再实现 |
-| R-P1-3-SOL | Solidity 白名单 fail-closed 改动未编译、未测试 | 若合约编译失败或语义与 JS 不一致，链上可能出现错误拒绝/放行 | **IMPLEMENTED，未 TESTED**（本机无 `forge`） | 必须在 CI 或安装 Foundry 后执行 `forge build --use 0.8.24 && forge test`，并补充空数组/`"*"`/地址哨兵用例；在验证前不得部署该合约版本 |
+| R-P1-3-SOL | ~~Solidity 白名单 fail-closed 改动未编译、未测试~~ → **已关闭** | 已用 pinned solc 0.8.24 编译 + Foundry v1.11.0 执行 97/97 合约测试（含 3 个 P1-3 专项：空数组拒绝、`"*"` 开放） | **IMPLEMENTED + TESTED** | CI 需固定 solc 0.8.24 / Foundry 版本并重跑；工具链二进制未提交仓库 |
 | R-P1-4-SOL | Solana 路径仍为链下软约束，无 Program/PDA 链上额度/白名单/replay 保护 | 链下服务失陷时 Solana 路径无最后一道链上防线 | **未解决**（已通过 `CHAIN_SECURITY_MODEL` 明示） | 仅将 Solana 用于低风险/限额场景；规划 Program/PDA 级硬约束；UI/SDK 必须读取模型标签，不得称其与 EVM 等价 |
 
 ## 2. 中风险 / 条件性风险
 
 | ID | 残余风险 | 影响 | 当前状态 | 补偿控制 / 下一步 |
 |---|---|---|---|---|
-| R-ENV-1 | 基线已有的 29 个失败来自陈旧 `SmartAccount.json` artifact（`chain-eth` 8 + `mcp-server` 21） | 本机无法证明依赖合约执行的端到端路径全部绿；Solidity 94 个 `test*` 未执行 | 基线环境缺口，无新增失败 | CI 需先 `forge build` 再跑 Node/Solidity 测试；补齐 Foundry 后复跑并更新基线 |
+| R-ENV-1 | ~~基线 29 个失败来自陈旧 `SmartAccount.json` artifact；Solidity 94 个测试未执行~~ → **已关闭** | 通过 pinned solc 0.8.24 重建 artifact，Node 816/816 全绿；Foundry v1.11.0 执行 97/97 合约测试通过 | **已解决（2026-12-30 第五轮补跑）** | CI 必须固定 solc 0.8.24 / Foundry 版本并在 Node 测试前重建 `out/`（artifact 被 gitignore） |
 | R-ENV-2 | 仓库无覆盖率配置（无 c8/nyc） | 无法量化攻击路径覆盖率 | 度量缺口 | 引入覆盖率工具并把关键不变量/攻击测试纳入门禁 |
 | R-P0-1 | AP2 授权快照本身不含订单明细 | 两条明细只要合计等于授权金额，无法证明逐条明细与原订单一致（仅保证“合计不超授权”） | 已知边界（测试覆盖合计校验） | 授权快照需包含订单明细摘要/订单 ID；自定义 `specVersion` 序列化器需自行承担等价字段绑定义务 |
 | R-P0-2 | 自定义/非标准序列化器形状未强制覆盖 | 自定义序列化器若产生非标准 `checkout`/`payment_mandate` 形状，内置字段绑定无法覆盖 | 已限定内置 `ap2-v0.2` 完整绑定 | 对外部序列化器要求等价字段校验或拒绝；补充 schema 白名单 |
@@ -44,12 +44,12 @@
 
 - 未执行真实链上支付、资金转移、合约部署。
 - 未推送任何远程分支，未合并/提交 `main`。
-- 未安装 Foundry，未执行 Solidity 合约测试（94 个 `test*` 仍为环境缺口）。
+- 未全局安装 Foundry/solc；本轮使用临时下载的 Foundry v1.11.0 与 gitignored `contracts/solidity/bin/solc-0.8.24.exe` 执行 97/97 合约测试；CI 需固定版本并重建 artifact。
 - 未修改 `NexusGenesis`（其工作区原有未提交文件/敏感文件未被触碰或 `git add`）。
 - P2 文档治理已完成主体（五级口径映射、旧承诺归档/清理、模块-源码-测试映射、未闭环差距记录）；`SECURITY_INVARIANTS.md` 正文旧三级标签的逐条替换为可选后续事项。
 
 ## 5. 风险等级汇总
 
-- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-3-SOL（Solidity 未验证）、R-P1-4-SOL（Solana 无链上强制）、R-ENV-1（29 个基线失败与 94 个 Solidity 测试未执行）、R-P1-5-DURABLE/ANCHOR（审计持久化与外部锚定需生产配置）。
+- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无 KMS）、R-P1-4-SOL（Solana 无链上强制）、R-P1-5-DURABLE/ANCHOR（审计持久化与外部锚定需生产配置）、R-P0-3（共享预算账本适配）、外部独立评审未完成。Solidity 白名单验证与 29 个基线失败已关闭。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

@@ -22,8 +22,8 @@
 
 ## 当前状态摘要
 
-- 本轮为内部安全整改：Node 侧修复达到 **IMPLEMENTED + TESTED（本地）**；
-  Solidity 改动 **未编译未验证**（缺 `forge`）；外部独立评审未完成。
+- 本轮为内部安全整改：Node（816/816）与 Solidity（97/97）修复均达到 **IMPLEMENTED + TESTED（本地）**；
+  工具链为 pinned solc 0.8.24 + 临时 Foundry v1.11.0（CI 需固定）；外部独立评审未完成。
 - **不得**将当前 aegis-vault 状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
 - 历史问题编号 SEC-001 ~ SEC-011 及其“已修复/进行中”标记仅用于旧 L1 代码历史追溯；
   如需保留原文，请查阅 git 历史提交（`git log -- SECURITY_AUDIT.md`）。

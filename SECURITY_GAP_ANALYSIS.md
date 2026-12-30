@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：mcp-server 277 tests / 256 pass / 21 fail（均为基线陈旧 `SmartAccount.json` artifact；审计/轮转子集 73/73），详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 277/277 pass（审计/轮转子集 73/73）、root 816/816、Solidity 97/97，详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署
@@ -73,7 +73,7 @@
     测试证据：`audit-anchor.test.js` **21 例**（replay 跨卷/篡改/断链、verify 位置绑定失配 +
     轮转 dropped 语义、gate/fail-closed、tick 全路径 stub：锚定成功/幂等跳过/拒锚/localChain
     停用/失败重试/重启 latest 对齐、锚定后重算整链 → 链上锚失配端到端）+ foundry
-    `AuditAnchor.t.sol` **7 例**（权限/单调/读取/事件）——历史上 foundry 38/38；**本轮本机未安装 `forge`，Solidity 94 个 `test*` 未执行（环境缺口，待 CI 验证）**；当前 Node 回归见 `SECURITY_TEST_REPORT.md`。
+    `AuditAnchor.t.sol` **7 例**（权限/单调/读取/事件）——第五轮使用临时 Foundry v1.11.0 + solc 0.8.24 执行全套 **97/97 pass**（含 P1-3 白名单专项 3）；CI 需固定工具链版本并重建 artifact，详见 `SECURITY_TEST_REPORT.md`。
     复核修复 R4（轮转深度绑定）：`AUDIT_LOG_MAX_BYTES` 轮转合法裁剪本地 `trail.count`，绝对
     `entryCount` 回退/超本地数不得再自动判篡改（会误报）——只有"已锚且仍在本地的前缀"做位置
     绑定校验（重写/插入/断链仍失配告警）；覆盖数超本地 → `dropped` 信息性（链上仅存证据）。

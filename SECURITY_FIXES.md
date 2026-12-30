@@ -24,7 +24,7 @@
 | P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失 | **TESTED**（文件账本为参考实现） | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-budget.test.js`（11） |
 | P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程 | **TESTED**（父进程完全失陷 **NOT ADDRESSED**） | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4） |
 | P1-2 | PQC 根身份与链上地址绑定不足 | **SPECIFIED/评估交付**（未改协议） | `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
-| P1-3 | 空白名单/缺失白名单语义 fail-open | **JS: TESTED；Solidity: IMPLEMENTED（未编译验证）** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4） |
+| P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1） |
 | P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计 | **TESTED**（外部锚定默认关闭；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`server.js`、`packages/chain-eth/src/smart-account.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`chain-eth/test/security-audit-hook.test.js`（2） |
 
@@ -69,7 +69,7 @@
   - 四状态 `unconfigured / deny-all / open / allowlist`。
   - `guardrail-x402`：空数组 deny-all；`['*']` 显式开放；`requireScoping:true` 或 `NODE_ENV=production` 时未配置拒绝（默认非生产兼容 legacy）。
   - `chain-eth` JS：缺失/null/空数组归一 `[]`（deny-all）；`*` 显式开放。
-  - Solidity：空数组返回 `false`；字符串维度 `keccak256("*")`；地址维度 `"*"` 映射保留哨兵 `address(uint160(1))`；新增注释/常量。**本机无 forge，未编译未测试，待 CI 验证**。
+  - Solidity：空数组返回 `false`；字符串维度 `keccak256("*")`；地址维度 `"*"` 映射保留哨兵 `address(uint160(1))`；新增注释/常量。**已用 solc 0.8.24 编译 + Foundry v1.11.0 测试：97/97 合约测试通过，含 3 个 P1-3 专项（空数组拒绝/通配开放）**。
 - **测试**：guardrail 4 + chain-eth 4 通过；chain-eth 全量 99/91/8（8 为基线 artifact）。
 
 ### P1-4 EVM/Solana 安全等级（`8167cac`）
@@ -93,6 +93,6 @@
 
 - 所有改动均在 `security/p0-remediation` 分支本地提交；未推送远程，未触碰 `main`。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
-- 未安装 Foundry；未执行 Solidity 合约测试；未执行真实链上支付/部署。
+- 未全局安装 Foundry；本轮临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity 97/97 测试；未执行真实链上支付/部署。
 - 回滚方式：按提交逆序 `git revert 49462ee 8167cac a07db38 98f2e43`（仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

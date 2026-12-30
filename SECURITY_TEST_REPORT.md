@@ -12,15 +12,15 @@
 | `aegis-guardrail-x402` | 30 | 30（P0-2 15 + P0-3 11 + P1-3 4） | 60 | 60 | 0 |
 | `aegis-vault`（agent-keys） | 172 | 4（P1-1） | 176 | 176 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
-| `aegis-chain-eth` | 92（84 通过 / 8 基线失败） | 7（P1-3 5 + P1-5 2） | 99 | 91 | 8（基线 artifact） |
+| `aegis-chain-eth` | 92 | 7（P1-3 5 + P1-5 2） | 99 | 99 | 0 |
 | `mcp-server` 审计/轮转子集 | 48 | 14（P1-5） | 62 | 62 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
-| `mcp-server` 全量（参考） | 263（242 通过 / 21 基线失败） | 14（P1-5） | 277 | 256 | 21（基线 artifact） |
+| `mcp-server` 全量 | 263 | 14（P1-5） | 277 | 277 | 0 |
 
 - 修改前已先运行新增攻击测试并记录失败（红）；修复后同一条命令转绿。
 - 未执行真实链上支付、未修改部署配置、未提交 `main`、未推送远程。
-- 基线中已知的失败来自陈旧 `SmartAccount.json` artifact 与缺少 `forge`，见 `SECURITY_BASELINE.md` §3.1；本轮新增用例没有增加失败。
-- Solidity 合约改动（P1-3）本机无 `forge`，**未编译未执行**，需 CI 验证。
+- **第五轮补跑（2026-12-30）**：下载 pinned solc 0.8.24 至 gitignored `contracts/solidity/bin/` 重建 `out/` artifact，并临时使用 Foundry v1.11.0 运行合约测试；基线 29 个陈旧 artifact 失败已全部消除（chain-eth 99/99、mcp-server 277/277、root 816/816），Solidity **97/97 pass**（原 94 + 新增 P1-3 专项 3）。
+- 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
 
@@ -112,7 +112,7 @@ node scripts/check-guardrail-examples.mjs
 | P1-1 防泄漏 | 密码/长 hex 脱敏；错误 init 不回显密码；失败时杀死 worker 不留孤儿 | PASS |
 | P1-2 PQC 身份 | 仅评估文档（未改协议）；`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | 文档交付 |
 | P1-3 空白白名单 | guardrail-x402：未配置(requireScoping)拒绝、`[]`拒绝、`['*']`开放、显式白名单；chain-eth：缺失/空数组拒绝、`['*']`开放、显式白名单 | PASS（guardrail 4 + chain-eth 4） |
-| P1-3 Solidity | `_inList/_inAddressList` 空数组改拒绝、`*` 显式开放 | 代码已改，**待 CI forge 验证** |
+| P1-3 Solidity | `_inList/_inAddressList` 空数组拒绝、字符串/地址维度 `*` 显式开放 | PASS（`WhitelistFailClosedTest` 3/3，全套合约 97/97） |
 | P1-4 EVM/Solana | `CHAIN_SECURITY_MODEL` 导出（eth hard / sol soft）+ 矩阵文档 | PASS（chain-sol 1 + chain-eth 1） |
 
 ### 第四轮（P1-5 审计日志完整性）
@@ -149,12 +149,14 @@ packages/guardrail-ap2: tests 23, pass 23, fail 0
 packages/guardrail-x402: tests 60, pass 60, fail 0
 packages/agent-keys: tests 176, pass 176, fail 0
 packages/chain-sol: tests 7, pass 7, fail 0
-packages/chain-eth: tests 99, pass 91, fail 8（基线 artifact 失败，无新增）
+packages/chain-eth: tests 99, pass 99, fail 0
 mcp-server audit/rotation subset: tests 73, pass 73, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + metrics-sprint7 11）
-mcp-server full: tests 277, pass 256, fail 21（基线 artifact 失败，无新增）
+mcp-server full: tests 277, pass 277, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 816, pass 787, fail 29（29 均为基线陈旧 artifact 失败，无新增）
+root npm test 汇总: tests 816, pass 816, fail 0
+contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 97, pass 97, fail 0
+  （AuditAnchor 7 + IntentVerifier 8 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 ```
 
 ## 6. 约束确认
