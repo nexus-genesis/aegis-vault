@@ -36,9 +36,9 @@
 
 | ID | 缺口 | 影响 | 下一步 |
 |---|---|---|---|
-| R-P2-1 | 现有文档混用三级（Specified/Implemented/Verified）与五级状态体系 | 读者可能把 `Implemented` 误读为生产可用 | 统一为 `SPECIFIED / IMPLEMENTED / TESTED / SECURITY-REVIEWED / PRODUCTION-READY`，并清理 README/STATUS/旧审计中的过期承诺 |
-| R-P2-2 | `SECURITY_INVARIANTS.md` 与实现/测试映射尚需全量对齐 | 不变量与测试/源码映射不完整 | 逐条映射 INV-001 ~ INV-012 到源码/测试/证据；明确 Solidity 未验证项 |
-| R-P2-3 | `SECURITY_GAP_ANALYSIS.md`、`SECURITY_AUDIT.md` 等历史文档未同步本轮整改结论 | 历史缺口描述与现状不一致 | 标注整改状态/引用本报告，不删除历史记录 |
+| R-P2-1 | 现有文档混用三级与五级状态体系 | 读者可能把 `Implemented` 误读为生产可用 | **本轮主体已处理**：`SECURITY_INVARIANTS.md` 增设五级口径与旧三级映射；README/STATUS 明示最高仅 TESTED；后续可选逐条改写正文旧标签 |
+| R-P2-2 | `SECURITY_INVARIANTS.md` 与实现/测试映射需持续维护 | 不变量与测试/源码映射可能漂移 | **本轮已补**：映射表增补 P1-5/审计钩子测试、P1-1 已知风险、P1-3 白名单语义；明确 Solidity 未验证与 29 基线失败；后续随代码变更维护 |
+| R-P2-3 | `SECURITY_GAP_ANALYSIS.md`、`SECURITY_AUDIT.md` 等历史文档未同步本轮整改结论 | 历史缺口描述与现状不一致 | **本轮已处理**：`SECURITY_AUDIT.md` 归档标注、`SECURITY.md` 顶部历史范围提示并标注过时承诺、`SECURITY_GAP_ANALYSIS.md` 增补 P1-5 与 GAP-003/004、更新测试计数 |
 
 ## 4. 明确未做的事（边界确认）
 
@@ -46,7 +46,7 @@
 - 未推送任何远程分支，未合并/提交 `main`。
 - 未安装 Foundry，未执行 Solidity 合约测试（94 个 `test*` 仍为环境缺口）。
 - 未修改 `NexusGenesis`（其工作区原有未提交文件/敏感文件未被触碰或 `git add`）。
-- 未完成 P2 文档治理与五级状态体系迁移（仅新增本轮报告的准确口径）。
+- P2 文档治理已完成主体（五级口径映射、旧承诺归档/清理、模块-源码-测试映射、未闭环差距记录）；`SECURITY_INVARIANTS.md` 正文旧三级标签的逐条替换为可选后续事项。
 
 ## 5. 风险等级汇总
 

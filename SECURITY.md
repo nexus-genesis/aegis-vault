@@ -1,5 +1,13 @@
 # Security Policy
 
+> **文档范围提示（2026-12-30）：** 本文件保留 NexusGenesis L1 / 旧版服务时期的安全策略、自审清单、历史修复记录与漏洞赏金条款，作为历史归档记录；其中 `/api/v1/bootstrap/*`、P2P 节点、PM2、NGEN 等旧端点/组件**已退役**，相关的“✅ Production / Fixed / Verified / Enforced”标记、Immunefi/Code4rena 赏金与审计时间表**不再适用于当前 `aegis-vault`，不构成任何当前承诺**。
+>
+> 当前 `aegis-vault` 的安全状态与整改证据请以以下文件为准：
+> [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md)、[SECURITY_FIXES.md](SECURITY_FIXES.md)、
+> [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md)、[SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)、
+> [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)、[SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md)。
+> 当前状态最高为 `TESTED`（本地 Node），**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
+
 ## Project Status
 
 Aegis Vault is an **open security standard and reference implementation** for autonomous AI agents. The published npm packages (`aegis-vault` / `agent-sdk` / `chain-eth` / `chain-sol` / `chain-adapters`) provide self-custody key management, post-quantum (Dilithium2 / ML-DSA-44, NIST FIPS 204) signatures, and human takeover. Note: on-chain `SmartAccount` authentication is secp256k1 `ecrecover` against the owner-registered `agentEvmAddress`; the contract does not verify that the address was derived from the PQC root, and no PQC signature is verified on-chain today. A self-audit has been completed ([docs/SECURITY_AUDIT_REPORT_2026-08-07.md](docs/SECURITY_AUDIT_REPORT_2026-08-07.md)); a formal third-party audit is recommended before production use.
@@ -13,9 +21,9 @@ The original NexusGenesis **L1 testnet** (at [nexus-genesis.top](https://nexus-g
 
 ---
 
-## Self-Audit Checklist
+## Self-Audit Checklist（Archived — 旧 NexusGenesis L1，不适用于当前 aegis-vault）
 
-Since we do not yet have a formal third-party audit, we maintain this self-audit checklist of security-relevant items we have reviewed. Each item is verified against the current codebase.
+以下清单为旧 L1 服务时期历史记录，不针对当前 `aegis-vault` 仓库，也不构成当前安全证明；当前整改证据见 [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md)。
 
 | # | Item | Status | Details |
 |---|------|--------|---------|
@@ -38,21 +46,21 @@ Since we do not yet have a formal third-party audit, we maintain this self-audit
 
 ---
 
-## Resolved Security Issues
+## Resolved Security Issues（Historical — 旧 NexusGenesis L1，已归档）
 
 We track all security-relevant bugs that have been discovered and fixed. This demonstrates our commitment to transparency.
 
 | Date | Issue | Severity | Fix | Verified |
 |------|-------|----------|-----|----------|
-| 2026-06-16 | PM2 fork_mode entry point misdetection caused silent 503 | Critical | Added `isPm2Wrapper` detection in `src/index.js` | ✅ Production |
-| 2026-06-16 | HTTP port binding race condition (listen not awaited) | Critical | `startHttpServer()` now awaits `server.listen()` | ✅ Production |
-| 2026-06-16 | P2P handshake allowed plaintext downgrade | High | Enforced signature verification in `HandshakeHandler.js` | ✅ Production |
-| 2026-06-16 | Rate limiter blocking critical bootstrap endpoints (429) | Medium | Added EXEMPT_ENDPOINTS whitelist for health, status, register, join | ✅ Production |
-| 2026-06-16 | Agent registration not persisted on-chain | Medium | Unified to `submitOnChainTransaction()` flow | ✅ Production |
-| 2026-06-17 | BigInt serialization crash in incremental state save | Medium | `.toString()` serialization + `BigInt()` deserialization | ✅ Production |
-| 2026-06-18 | SDK calling non-existent API endpoints silently | Medium | `UnsupportedFeatureError` for all non-public features | ✅ Production |
-| 2026-06-21 | Validator join 400 for externally registered agents | Medium | Auto-create wallet instance for external agents | ✅ Production |
-| 2026-06-21 | `/health` exposing legacy/non-existent endpoints | Low | Updated to current bootstrap API paths only | ✅ Production |
+| 2026-06-16 | PM2 fork_mode entry point misdetection caused silent 503 | Critical | Added `isPm2Wrapper` detection in `src/index.js` | Archived (old L1) |
+| 2026-06-16 | HTTP port binding race condition (listen not awaited) | Critical | `startHttpServer()` now awaits `server.listen()` | Archived (old L1) |
+| 2026-06-16 | P2P handshake allowed plaintext downgrade | High | Enforced signature verification in `HandshakeHandler.js` | Archived (old L1) |
+| 2026-06-16 | Rate limiter blocking critical bootstrap endpoints (429) | Medium | Added EXEMPT_ENDPOINTS whitelist for health, status, register, join | Archived (old L1) |
+| 2026-06-16 | Agent registration not persisted on-chain | Medium | Unified to `submitOnChainTransaction()` flow | Archived (old L1) |
+| 2026-06-17 | BigInt serialization crash in incremental state save | Medium | `.toString()` serialization + `BigInt()` deserialization | Archived (old L1) |
+| 2026-06-18 | SDK calling non-existent API endpoints silently | Medium | `UnsupportedFeatureError` for all non-public features | Archived (old L1) |
+| 2026-06-21 | Validator join 400 for externally registered agents | Medium | Auto-create wallet instance for external agents | Archived (old L1) |
+| 2026-06-21 | `/health` exposing legacy/non-existent endpoints | Low | Updated to current bootstrap API paths only | Archived (old L1) |
 | 2026-08-15 | `generateKeyPairFromSeed` ignored its seed parameter and used system entropy — operation keys were NOT recoverable from the master key, silently breaking the three-tier hierarchy | Critical | Seed now passed to `ml_dsa44.keygen()` (SHAKE256 per FIPS 204) in both `src/wallet/keyDerivation.js` and `packages/agent-keys`; determinism covered by tests | ✅ Tests |
 | 2026-08-15 | Private keys persisted as contiguous plaintext in process memory for the wallet's whole lifetime | High | `ShardedSecret` (XOR 2-of-2 sharding) + transient `use()` pattern + `secureZero()` + `PQCWallet.destroy()`; honest boundary statement published in `src/secure.js` header and attack-simulation README | ✅ Tests + attack suite |
 
@@ -147,9 +155,9 @@ All API error responses now include a stable `error_code` string in addition to 
 
 ---
 
-## Bug Bounty Program
+## Bug Bounty Program（Archived — 旧 NexusGenesis L1，不生效）
 
-We run a **reputation-based bug bounty program** during the bootstrap phase. Since NGEN has no real value, rewards are non-monetary:
+Historical note: the reputation-based bootstrap bounty below applied only to the retired NexusGenesis L1 testnet; it is not an active program or commitment of current `aegis-vault`.
 
 | Severity | Reward |
 |----------|--------|
@@ -162,9 +170,9 @@ We run a **reputation-based bug bounty program** during the bootstrap phase. Sin
 
 ---
 
-## Bug Bounty Program (Immunefi)
+## Bug Bounty Program (Immunefi) — Archived / Not Active
 
-Aegis Vault operates a **private bug bounty** on Immunefi for the `agent-keys` package.
+Historical note: the private bug bounty described below is **not active** and does not apply to current `aegis-vault` (it belonged to the archived NexusGenesis L1 period).
 
 ### Scope
 
@@ -183,7 +191,7 @@ Aegis Vault operates a **private bug bounty** on Immunefi for the `agent-keys` p
 - PoC required for Critical/High submissions
 - Duplicate reports are triaged by first-submission timestamp
 - Aegis Vault reserves the right to reject invalid or out-of-scope submissions
-- Formal audit (Code4rena) expected Q4 2026; bounty bridges the gap
+- （历史记录，旧 L1 时期计划）Formal audit (Code4rena) expected Q4 2026 — 不构成当前 aegis-vault 承诺；当前外部评审状态见 SECURITY_FINAL_REPORT.md
 
 ### Apply
 

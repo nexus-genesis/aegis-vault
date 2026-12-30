@@ -95,7 +95,7 @@
 - Solana 无链上 Program/PDA 硬约束。
 - 多实例预算账本仅文件/内存参考实现，缺 Redis/DB 事务适配器。
 - 审计多实例文件锁依赖共享文件系统；本地 checkpoint 无法防目录级同时删除；链上锚定默认关闭；`ChainConnection` 链上撤销/冻结广播未接审计 sink；`AUDIT_REQUIRE_DURABLE` 默认未开。
-- P2 文档治理/五级状态体系统一尚未完成。
+- P2 文档治理本轮已完成主体：统一五级状态口径（`SECURITY_INVARIANTS.md` 增加旧三级→五级映射）；更新 `README.md`/`STATUS.md` 的模块状态、源码/测试映射与残余风险链接；`SECURITY_AUDIT.md` 标记为旧 NexusGenesis L1 历史归档；`SECURITY.md` 增加历史归档范围提示并移除/标注旧 L1 `✅ Production`、旧赏金与审计时间表等过时承诺；`SECURITY_GAP_ANALYSIS.md` 记录 GAP-001/003/004 未闭环项与 P1-5 补充。仍有可选后续项：将 `SECURITY_INVARIANTS.md` 正文旧三级标签逐条替换为五级标签。
 
 ### Q5：距离受控测试网 / 封闭试运行 / 生产分别缺什么？
 - **受控测试网（Controlled Testnet）**：CI 安装 Foundry 重建合约并跑通 Solidity + 29 个基线用例；部署并验证白名单新合约；配置 `AUDIT_LOG_FILE` + `AUDIT_REQUIRE_DURABLE=1` + 外部锚定 `AuditAnchor.sol`；完成外部独立安全评审与密钥托管方案（KMS/HSM）。当前可先做“仅测试资产、单实例内存/文件账本、Node 攻击测试证据”的受控测试，但需明示 Solidity 未验证风险。
@@ -118,5 +118,5 @@
 
 1. 在 CI 安装 Foundry，重建 artifact，执行 `forge test` 与 Node 全量回归，消除 29 个基线失败并验证 P1-3 Solidity。
 2. 按 `SECURITY_RESIDUAL_RISKS.md` 处理阻断项：KMS/HSM、共享账本适配器、审计集中写入与锚定生产配置、`ChainConnection` 审计接线。
-3. 完成 P2 文档治理：README/STATUS/旧审计同步、五级状态统一、功能-源码-测试映射、过期承诺清理。
+3. P2 文档治理主体已完成（见第 5 节 Q4）；剩余可选后续：把 `SECURITY_INVARIANTS.md` 正文旧三级标签逐条改写为五级标签，并在发布流程中持续校验文档状态口径。
 4. 在进入测试网前完成独立安全评审与密钥/审计运维演练；任何阶段不得把本轮 `TESTED` 表述为 `PRODUCTION-READY`。

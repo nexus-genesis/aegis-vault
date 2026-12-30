@@ -1,30 +1,49 @@
 # Status — Aegis Vault
 
-> Current: 2026-09-03. Continuation of the security core previously published
-> as `nexusgenesis-agent-keys`. The former NexusGenesis L1 chain is archived
-> and not part of this repository.
+> 更新日期：2026-12-30（安全整改分支 `security/p0-remediation`，本地提交，未推送）
+> 前身为 `nexusgenesis-agent-keys`；旧 NexusGenesis L1 已归档，不属于本仓库。
 
-## Active deliverables
+## 状态口径（五级）
 
-| Area | Package / Path | Status |
-|---|---|---|
-| Security core (PQC keys, custody, takeover) | `packages/agent-keys` (`aegis-vault`) | Stable, 133 tests pass |
-| CLI / local MCP | `packages/agent-keys-cli`, `packages/agent-keys-mcp` | Experimental |
-| Agent framework | `packages/agent-sdk` (`aegis-agent-sdk`) | Stable, 108 tests pass |
-| EVM / Solana / multi-chain adapters | `packages/chain-eth`, `chain-sol`, `chain-adapters` | Stable |
-| MCP integration | `mcp-server` (`aegis-agent-mcp`) | Stable, 262 tests pass |
+`SPECIFIED` → `IMPLEMENTED` → `TESTED` → `SECURITY-REVIEWED` → `PRODUCTION-READY`
 
-## In flight
+- 本仓库当前最高只达到 **TESTED（Node 本地测试）**；**尚未**达到 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
+- Solidity 合约改动因本机缺 `forge` 未编译未测试（仅 `IMPLEMENTED`），94 个 `.t.sol` 测试未执行。
+- 既有 29 个 Node 失败为基线陈旧 `SmartAccount.json` artifact 问题，不是本轮新增。
 
-- **Phase 2 external audit** of the upper-layer composition (envelope KDF,
-  takeover, limits, sessions, multi-chain derivation) — scope spec ready:
-  [docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md](docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md).
-  Includes 7 pre-audit findings to fix or verify.
-- npm republish under the new `aegis-*` names; old `nexusgenesis-*` packages
-  to be deprecated with a pointer.
+## 模块状态
+
+| 领域 | 包 / 路径 | 主要源码 | 测试入口 | 当前状态 |
+|---|---|---|---|---|
+| PQC 密钥 / 托管 / takeover | `packages/agent-keys`（`aegis-vault`） | `src/pqc.js`、`src/signer.js`、`src/takeover.js` | `test/*.test.js`（176 tests / 176 pass） | **TESTED**（父进程完全失陷为 NOT ADDRESSED，见残余风险） |
+| CLI / 本地 MCP | `packages/agent-keys-cli`、`agent-keys-mcp` | `src/*` | 无 `test` 脚本 | **IMPLEMENTED**（未测试） |
+| Agent SDK | `packages/agent-sdk` | `src/*` | `test/*.test.js`（108 / 108） | **TESTED** |
+| EVM 链适配 / SmartAccount | `packages/chain-eth` | `src/smart-account.js`、`src/chain-connection.js`、`contracts/solidity/src/SmartAccount.sol` | `test/*.test.js`（99 tests / 91 pass / 8 基线失败） | JS **TESTED**；Solidity 白名单改动 **IMPLEMENTED（待 CI forge）** |
+| Solana / 多链适配 | `packages/chain-sol`、`chain-adapters` | `src/sol.js`、`src/*` | 7 / 7、17 / 17 | **TESTED**（Solana 仅链下软约束，`CHAIN_SECURITY_MODEL` 已声明） |
+| x402 支付护栏（P0-2/P0-3/P1-3） | `packages/guardrail-x402` | `src/index.js` | `test/*.test.js`（60 / 60） | **TESTED**（文件账本为单写者参考实现） |
+| AP2 证据绑定（P0-1） | `packages/guardrail-ap2` | `src/index.js` | 23 / 23 | **TESTED** |
+| Spend Mandate | `packages/guardrail-mandate` | `src/index.js` | 28 / 28 | **TESTED** |
+| ERC-8004 / 支付扫描 | `packages/registry-8004`、`agent-payment-scan` | `src/*` | 15 / 15、6 / 6 | **TESTED** |
+| MCP 服务 / 审计完整性（P1-5） | `mcp-server`（`aegis-agent-mcp`） | `src/server.js`、`src/audit-log.js`、`src/audit-anchor.js`、`src/audit-collector.js` | `test/*.test.js`（277 tests / 256 pass / 21 基线失败；审计/轮转子集 73 / 73） | **TESTED**（锚定默认关闭、`AUDIT_REQUIRE_DURABLE` 默认关、链上撤销审计未接线） |
+
+## 安全整改状态
+
+- 已完成的整改与攻击测试证据见：
+  - [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md)（最终结论与五问）
+  - [SECURITY_FIXES.md](SECURITY_FIXES.md)（修复前后对比）
+  - [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md)（逐项发现/修复/测试）
+  - [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md)（测试矩阵与回归）
+  - [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)（未解决项/生产前缺口）
+  - [SECURITY_INVARIANTS.md](SECURITY_INVARIANTS.md)（不变量与测试映射）
+- 全量 Node 回归：**816 tests / 787 pass / 29 fail**（29 均为基线陈旧 artifact 失败，无新增）；`test:guardrail-examples` 6/6 pass。
 
 ## Known open gaps
 
-See [SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md) (GAP-001 env-based
-keys, mTLS coverage). Upper-layer composition is **not yet audited** — do not
-represent it as production-ready.
+见 [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md) 与 [SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md)。关键未解决项：
+
+- Signer 父进程完全失陷（无 KMS/HSM，`NOT ADDRESSED`）。
+- PQC 根身份链上注册/轮换/撤销未实现（仅评估文档 `docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md`）。
+- Solidity 白名单改动未编译验证；94 个合约测试未执行。
+- Solana 无链上 Program/PDA 强制约束。
+- 多实例预算账本/审计集中存储适配、生产审计锚定与 `AUDIT_REQUIRE_DURABLE` 配置未完成。
+- 外部独立安全评审（Phase 2 audit）尚未完成报告；不得将当前状态表述为 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

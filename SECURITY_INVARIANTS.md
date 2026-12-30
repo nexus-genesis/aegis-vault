@@ -1,7 +1,7 @@
 # SECURITY_INVARIANTS
 
-版本：v1.4（Sprint 2 & 3 & 4 & 5 & 6 & 7 校订）
-状态：**Implemented**（10 条不变量详情全部落地；链上强制层已从 JS 语义原型 1:1 移植到 Solidity 合约，签名原像固化跨语言 canonical schema；Sprint 3/4 在链上硬策略之外补齐「链下软策略（Policy Engine）+ Simulation 门禁 + 传输/消息安全」三层；Sprint 5 补齐 P1.3 TLS/mTLS 传输加密 + P1.4 policy 字段(`maxDaily`/`requiresSimulation`) + strict fail-mode + 迁移清理；Sprint 6 补齐分布式状态层（store 抽象 / 共享防重放 / 行级分片 / relayer nonce 协调）；Sprint 7 补齐生产部署运维面（可观测 /metrics + /health + 告警、deployment profile 封装、环境发布 preflight 门禁、secret-store SPI + 生产 mTLS 受控 CA、运维手册）；实现与验证入口见各条"验证入口"与本文件 §4）
+版本：v1.5（Sprint 2 ~ 7 + 安全整改 P0/P1 校订）
+状态：**IMPLEMENTED + TESTED（Node 本地；非 SECURITY-REVIEWED / 非 PRODUCTION-READY）**（10 条不变量详情已落地；链上强制层已移植到 Solidity 合约，签名原像固化跨语言 canonical schema；Sprint 3/4 补齐「链下软策略（Policy Engine）+ Simulation 门禁 + 传输/消息安全」；Sprint 5 补齐 TLS/mTLS、policy 字段、strict fail-mode；Sprint 6 补齐分布式状态层；Sprint 7 补齐可观测/health/告警/deployment profile/preflight/secret-store；安全整改轮补齐 P0-1~P0-3、P1-1~P1-5 的修复与攻击测试。需注意：本机缺 `forge`，94 个合约测试与 P1-3 Solidity 白名单改动未验证；29 个基线 Node 失败来自陈旧 artifact；详见 `SECURITY_FINAL_REPORT.md` / `SECURITY_RESIDUAL_RISKS.md`。）
 上游：`AI agent 链上交易技术白皮书.txt`（Security Baseline v1.0）
 适用：aegis-vault / agent-sdk / chain-* / mcp-server 及 Smart Account（Solidity）、Remote Signer、Policy Engine、Simulation Policy、Transport/Message Security 实现
 
@@ -12,15 +12,19 @@
 本文件把白皮书中的安全原则固化为**任何版本都不得违反**的机器可测试不变量。
 它不是文档声明，而是 CI、单元测试、合约测试、红队测试共同验收的同一套标准。
 
-每条不变量按生命周期三态标注：
+### 状态口径（P2 统一为五级）
 
 | 状态 | 含义 |
 |------|------|
-| `Specified` | 不变量已写入本文件，但尚无实现或测试 |
-| `Implemented` | 代码已实现该约束（可能仍需独立验证） |
-| `Verified` | 有自动化测试/证据证明该约束成立 |
+| `SPECIFIED` | 不变量/方案已写入文档，但尚无实现或测试 |
+| `IMPLEMENTED` | 代码已实现该约束（可能仍需编译/独立验证） |
+| `TESTED` | 有自动化测试/证据证明该约束在本地测试环境成立 |
+| `SECURITY-REVIEWED` | 通过独立安全评审/外部审计（当前未达到） |
+| `PRODUCTION-READY` | 完成生产部署、密钥托管、监控/演练与评审（当前未达到） |
 
-> 写进 SECURITY_ARCHITECTURE.md ≠ 已经实现；代码实现 ≠ 已经验证。
+> **历史标注映射：** 本文件正文中沿用的旧三级标签（`Specified` / `Implemented` / `Verified`）等价映射为 `SPECIFIED` / `IMPLEMENTED` / `TESTED`。未特别说明时，`Implemented/Verified` **不表示** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`；P1-3 Solidity 白名单改动为 `IMPLEMENTED`（未编译/未测试）；P1-2 PQC 根身份方案为 `SPECIFIED`（仅评估）。当前状态依据见 [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md) 与 [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md)。
+
+> 写进 SECURITY_ARCHITECTURE.md ≠ 已经实现；代码实现 ≠ 已经验证；本地测试通过 ≠ 可上生产。
 
 ---
 

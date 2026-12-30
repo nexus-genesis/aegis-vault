@@ -63,10 +63,17 @@ const decision = checkSpendAllowedTiered(
 
 ## Security posture (honest)
 
+- Status vocabulary: `SPECIFIED → IMPLEMENTED → TESTED → SECURITY-REVIEWED → PRODUCTION-READY`. This repository is at most **TESTED (local Node tests)** after the internal remediation; it is **not** `SECURITY-REVIEWED` or `PRODUCTION-READY`.
+- Internal security remediation (P0-1 ~ P0-3, P1-1 ~ P1-5) findings, fixes, tests and residual risks:
+  [SECURITY_FINAL_REPORT.md](SECURITY_FINAL_REPORT.md) · [SECURITY_FIXES.md](SECURITY_FIXES.md) ·
+  [SECURITY_FINDINGS.md](SECURITY_FINDINGS.md) · [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md) ·
+  [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md).
 - Underlying crypto (`@noble/post-quantum`) is audited by the Noble team — that audit does **not** cover this repository.
 - The upper-layer composition (envelope KDF, takeover state machine, limit enforcement, session narrowing, multi-chain derivation) is **under audit** — see [docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md](docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md). Do not treat it as production-attested until the report is published.
-- **The signer subprocess is not a trust boundary.** It enforces policy for callers that cannot open the envelope, but the parent process supplies the passphrase, so whoever controls the parent can decrypt the key or re-seal the envelope with wider limits. Treat the signer as defence in depth; the only limit an agent cannot bypass is the one enforced on-chain.
-- Known open gaps are tracked in [SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md).
+- **The signer subprocess is not a trust boundary.** It enforces policy for callers that cannot open the envelope, but the parent process supplies the passphrase, so whoever controls the parent can decrypt the key or re-seal the envelope with wider limits. Treat the signer as defence in depth; the only limit an agent cannot bypass is the one enforced on-chain. KMS/HSM is **not implemented** (`SIGNER_SECURITY_MODEL.kmsBacked=false`).
+- **Audit log**: hash-chain + event IDs/sequence + fail-closed write policy + multi-instance file lock + checkpoint truncation detection are implemented and tested locally. On-chain anchoring (`AuditAnchor.sol`) is opt-in and off by default; production must configure `AUDIT_LOG_FILE`, `AUDIT_REQUIRE_DURABLE=1` and an external anchor/collector.
+- **Solidity status**: P1-3 whitelist fail-closed changes in `contracts/solidity/src/SmartAccount.sol` are implemented but **not compiled/tested locally** (no `forge`); 94 Solidity tests are an environment gap pending CI.
+- Known open gaps are tracked in [SECURITY_GAP_ANALYSIS.md](SECURITY_GAP_ANALYSIS.md) and [SECURITY_RESIDUAL_RISKS.md](SECURITY_RESIDUAL_RISKS.md).
 - **Hard on-chain limits are EVM-first.** The SmartAccount carries per-tx / daily / account-level caps as typed on-chain reverts (INV-005/007). On Solana, limits are enforced by the guardrail (off-chain, signed snapshots + audit chain) — there is **no on-chain enforcement program yet**; treat Solana as soft-guardrail until a minimal on-chain limit program ships.
 
 ## Documentation
@@ -75,7 +82,8 @@ const decision = checkSpendAllowedTiered(
 
 - [STATUS.md](STATUS.md) — current state
 - [Spend Mandate spec](docs/SPEND-MANDATE-SPEC.md) — the authority layer: limits, offline verification, on-chain settlement
-- [Security policy](SECURITY.md) / [Audit](SECURITY_AUDIT.md) / [Gap analysis](SECURITY_GAP_ANALYSIS.md) / [Invariants](SECURITY_INVARIANTS.md)
+- [Security policy](SECURITY.md) / [Historical audit (archived, NexusGenesis L1)](SECURITY_AUDIT.md) / [Gap analysis](SECURITY_GAP_ANALYSIS.md) / [Invariants](SECURITY_INVARIANTS.md)
+- Security remediation reports: [Final](SECURITY_FINAL_REPORT.md) / [Fixes](SECURITY_FIXES.md) / [Findings](SECURITY_FINDINGS.md) / [Tests](SECURITY_TEST_REPORT.md) / [Residual risks](SECURITY_RESIDUAL_RISKS.md) / [Baseline](SECURITY_BASELINE.md)
 - [Phase 2 audit scope spec](docs/audit/PHASE2-AUDIT-SCOPE-SPEC.md)
 
 ## Origin
