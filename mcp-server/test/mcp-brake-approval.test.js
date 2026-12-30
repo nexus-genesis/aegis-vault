@@ -28,6 +28,9 @@ import {
   brakeProtectionConfigErrors,
   assertBrakeProtectionReady,
   verifyBrakeCallerToken,
+  resolveBrakeCallerAuthMode,
+  resolveBrakeRateLimitConfig,
+  consumeBrakeRateLimit,
   buildBrakeApprovalMessage,
   verifyBrakeApproval,
   consumeBrakeApproval,
@@ -75,6 +78,8 @@ const BRAKE_ENV_KEYS = [
   'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_CALLER_ID',
   'MCP_BRAKE_APPROVAL_TTL_MS', 'MCP_BRAKE_REQUIRE_APPROVAL', 'MCP_BRAKE_NONCE_STORE_FILE',
   'MCP_BRAKE_NONCE_STORE_REDIS_URL', 'MCP_BRAKE_ALLOW_LEGACY_LOCAL',
+  'MCP_BRAKE_CALLER_AUTH_MODE', 'MCP_BRAKE_RATE_LIMIT_MAX', 'MCP_BRAKE_RATE_LIMIT_WINDOW_MS',
+  'MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES', 'MCP_BRAKE_CALLER_TOKEN_PREVIOUS',
 ];
 const NONCE_TMP_DIR = mkdtempSync(join(tmpdir(), 'brake-nonce-'));
 const NONCE_DB_FILE = join(NONCE_TMP_DIR, 'nonces.sqlite');
@@ -105,6 +110,11 @@ beforeEach(() => {
   delete process.env.MCP_BRAKE_APPROVAL_TTL_MS;
   delete process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL;
   delete process.env.MCP_BRAKE_ALLOW_LEGACY_LOCAL;
+  delete process.env.MCP_BRAKE_CALLER_AUTH_MODE;
+  delete process.env.MCP_BRAKE_RATE_LIMIT_MAX;
+  delete process.env.MCP_BRAKE_RATE_LIMIT_WINDOW_MS;
+  delete process.env.MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES;
+  delete process.env.MCP_BRAKE_CALLER_TOKEN_PREVIOUS;
 });
 
 after(async () => {
@@ -149,6 +159,23 @@ async function readChain(chainUrl, contractAddress, fn) {
   } finally {
     try { provider.destroy(); } catch { /* ignore */ }
   }
+}
+
+async function chainRpc(chainUrl, method, params = []) {
+  const response = await fetch(chainUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const body = await response.json();
+  if (body.error) throw new Error(`${method} failed: ${JSON.stringify(body.error)}`);
+  return body.result;
+}
+
+/** 推进本地 anvil 链时间（秒）并出块。 */
+async function advanceChainTime(chainUrl, seconds) {
+  await chainRpc(chainUrl, 'evm_increaseTime', [seconds]);
+  await chainRpc(chainUrl, 'evm_mine', []);
 }
 
 async function signApproval({
@@ -630,6 +657,92 @@ test('[任务10] pause/resume：认证+审批绑定 action/actor，pause 成功�
   assert.equal(resumeFailAudit.errorName, 'CooldownActive');
 });
 
+test('[任务17] pause/resume 与 freeze/unfreeze 冷却结束后的成功路径（本地链时间推进集成）', async () => {
+  const setup = await setupAccount();
+
+  // ── pause → 冷却期内 resume 拒绝 → 推进 1h+ → resume 成功 ──
+  const pauseSigned = await signApproval({
+    action: 'pause', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+  });
+  const paused = await callTool('smart_account_pause', {
+    accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval: pauseSigned.approval,
+  });
+  assert.equal(paused.success, true, JSON.stringify(paused));
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.paused()), true);
+
+  const earlyResume = await signApproval({
+    action: 'resume', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'owner',
+  });
+  const early = await callTool('smart_account_resume', {
+    accountId: setup.accountId, owner: OWNER_PK, callerToken: CALLER_TOKEN, approval: earlyResume.approval,
+  });
+  assert.equal(early.isError, true, JSON.stringify(early));
+  assert.equal(early.error, 'CooldownActive');
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.paused()), true);
+
+  await advanceChainTime(setup.chainUrl, 3601);
+  const resumeSigned = await signApproval({
+    action: 'resume', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'owner',
+  });
+  const resumed = await callTool('smart_account_resume', {
+    accountId: setup.accountId, owner: OWNER_PK, callerToken: CALLER_TOKEN, approval: resumeSigned.approval,
+  });
+  assert.equal(resumed.success, true, JSON.stringify(resumed));
+  assert.equal(resumed.paused, false);
+  assert.equal(resumed.callerId, CALLER_ID);
+  assert.equal(resumed.approvalNonce, resumeSigned.nonce);
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.paused()), false);
+  const resumeOkAudit = listAudit({ accountId: setup.accountId, limit: 100 }).find(
+    (e) => e.tool === 'smart_account_resume' && e.ok === true,
+  );
+  assert.ok(resumeOkAudit);
+  assert.equal(resumeOkAudit.eventType, 'account.resume');
+  assert.equal(resumeOkAudit.callerId, CALLER_ID);
+  assert.equal(resumeOkAudit.approvalNonce, resumeSigned.nonce);
+  assert.equal(resumeOkAudit.paused, false);
+
+  // ── freeze → 冷却期内 unfreeze 拒绝 → 推进 1h+ → unfreeze 成功 ──
+  const freezeSigned = await signApproval({
+    action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+  });
+  const frozen = await callTool('smart_account_freeze', {
+    accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval: freezeSigned.approval,
+  });
+  assert.equal(frozen.success, true, JSON.stringify(frozen));
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), true);
+
+  const earlyUnfreeze = await signApproval({
+    action: 'unfreeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'owner',
+  });
+  const earlyUnfrozen = await callTool('smart_account_unfreeze', {
+    accountId: setup.accountId, owner: OWNER_PK, callerToken: CALLER_TOKEN, approval: earlyUnfreeze.approval,
+  });
+  assert.equal(earlyUnfrozen.isError, true, JSON.stringify(earlyUnfrozen));
+  assert.equal(earlyUnfrozen.error, 'CooldownActive');
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), true);
+
+  await advanceChainTime(setup.chainUrl, 3601);
+  const unfreezeSigned = await signApproval({
+    action: 'unfreeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'owner',
+  });
+  const unfrozen = await callTool('smart_account_unfreeze', {
+    accountId: setup.accountId, owner: OWNER_PK, callerToken: CALLER_TOKEN, approval: unfreezeSigned.approval,
+  });
+  assert.equal(unfrozen.success, true, JSON.stringify(unfrozen));
+  assert.equal(unfrozen.frozen, false);
+  assert.equal(unfrozen.callerId, CALLER_ID);
+  assert.equal(unfrozen.approvalNonce, unfreezeSigned.nonce);
+  assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+  const unfreezeOkAudit = listAudit({ accountId: setup.accountId, limit: 100 }).find(
+    (e) => e.tool === 'smart_account_unfreeze' && e.ok === true,
+  );
+  assert.ok(unfreezeOkAudit);
+  assert.equal(unfreezeOkAudit.eventType, 'account.unfreeze');
+  assert.equal(unfreezeOkAudit.callerId, CALLER_ID);
+  assert.equal(unfreezeOkAudit.approvalNonce, unfreezeSigned.nonce);
+  assert.equal(unfreezeOkAudit.frozen, false);
+});
+
 test('[任务10] emergency_reduce_limit：审批绑定 maxPerTx/maxDaily 与会话，reduce-only 仅降不升', async () => {
   const setup = await setupAccount();
   const base = {
@@ -894,4 +1007,281 @@ test('[任务14] 默认 local 无保护配置仍须认证审批（fail-closed）
     process.env.MCP_BRAKE_CALLER_TOKEN = CALLER_TOKEN;
     process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
   }
+});
+
+test('[任务15] caller auth mode 配置校验：arg/transport 与非法值、transport preflight 不要求调用方 token', () => {
+  assert.equal(resolveBrakeCallerAuthMode({}), 'arg');
+  assert.equal(resolveBrakeCallerAuthMode({ MCP_BRAKE_CALLER_AUTH_MODE: ' transport ' }), 'transport');
+  assert.equal(resolveBrakeCallerAuthMode({ MCP_BRAKE_CALLER_AUTH_MODE: 'ARG' }), 'arg');
+  assert.throws(
+    () => resolveBrakeCallerAuthMode({ MCP_BRAKE_CALLER_AUTH_MODE: 'header' }),
+    (e) => e.code === 'BRAKE_PROTECTION_CONFIG_INVALID',
+  );
+
+  const transportEnv = {
+    MCP_BRAKE_APPROVER_ADDRESS: approver.address,
+    MCP_BRAKE_NONCE_STORE_FILE: NONCE_DB_FILE,
+    MCP_BRAKE_CALLER_AUTH_MODE: 'transport',
+  };
+  assert.deepEqual(brakeProtectionConfigErrors(transportEnv), []);
+
+  const invalid = brakeProtectionConfigErrors({
+    ...transportEnv,
+    MCP_BRAKE_CALLER_AUTH_MODE: 'bogus',
+  });
+  assert.equal(invalid.length, 1);
+  assert.match(invalid[0], /MCP_BRAKE_CALLER_AUTH_MODE/);
+
+  // 显式配置认证模式时 legacy 本地 opt-in 不生效
+  assert.equal(isBrakeProtectionRequired({
+    MCP_BRAKE_ALLOW_LEGACY_LOCAL: '1', MCP_BRAKE_CALLER_AUTH_MODE: 'arg',
+  }, 'local'), true);
+});
+
+test('[任务15] transport 鉴权 provider：不接收工具参数 callerToken，未认证/缺 provider fail-closed，成功审计 callerId', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'brake-transport-auth-'));
+  const keys = [
+    'MCP_BRAKE_APPROVER_ADDRESS', 'MCP_BRAKE_CALLER_TOKEN', 'MCP_BRAKE_CALLER_AUTH_MODE',
+    'MCP_BRAKE_NONCE_STORE_FILE', 'MCP_BRAKE_NONCE_STORE_REDIS_URL', 'MCP_BRAKE_ALLOW_LEGACY_LOCAL',
+    'MCP_BRAKE_RATE_LIMIT_MAX', 'MCP_BRAKE_RATE_LIMIT_WINDOW_MS',
+  ];
+  const saved = {};
+  for (const k of keys) saved[k] = process.env[k];
+  let localServer;
+  let localClient;
+  try {
+    process.env.MCP_BRAKE_APPROVER_ADDRESS = approver.address;
+    delete process.env.MCP_BRAKE_CALLER_TOKEN;
+    delete process.env.MCP_BRAKE_NONCE_STORE_REDIS_URL;
+    delete process.env.MCP_BRAKE_ALLOW_LEGACY_LOCAL;
+    process.env.MCP_BRAKE_NONCE_STORE_FILE = join(dir, 'nonces.sqlite');
+    process.env.MCP_BRAKE_CALLER_AUTH_MODE = 'transport';
+
+    // transport 模式未注入 provider → createServer 启动即 fail-closed
+    assert.throws(
+      () => createServer(),
+      (e) => e.code === 'BRAKE_TRANSPORT_AUTH_MISSING',
+    );
+
+    let transportResult = { authenticated: false };
+    __resetSmartAccountForTest();
+    localServer = createServer({
+      brakeCallerAuth: async ({ action }) => {
+        if (action === 'freeze' && transportResult instanceof Error) throw transportResult;
+        return transportResult;
+      },
+    });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await localServer.connect(st);
+    localClient = new Client({ name: 'test-transport-auth', version: '1.0.0' }, { capabilities: {} });
+    await localClient.connect(ct);
+    const call = async (name, args = {}) => {
+      const res = await localClient.callTool({ name, arguments: args });
+      return { ...JSON.parse(res.content[0].text), isError: Boolean(res.isError) };
+    };
+    const { addressForPrivateKey } = await import('aegis-chain-eth');
+    const setup = await call('smart_account_setup', {
+      owner: OWNER_PK, emergencyKey: EMERGENCY_PK, sessionId: SESSION_ID,
+      agentId: AGENT_ID, agentEvmAddress: addressForPrivateKey(AGENT_PK),
+      issuedAt: ISSUED_AT, expiresAt: EXPIRES_AT, maxPerTx: '100', maxDaily: '500', ...WHITELIST,
+    });
+    assert.equal(setup.success, true, JSON.stringify(setup));
+
+    // 未认证 provider → CALLER_AUTH_REQUIRED，广播前拒绝
+    const { approval: a1 } = await signApproval({
+      action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+    });
+    const unauth = await call('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK, approval: a1,
+    });
+    assert.equal(unauth.isError, true, JSON.stringify(unauth));
+    assert.equal(unauth.code, 'CALLER_AUTH_REQUIRED');
+    assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+
+    // transport 模式禁止在工具参数中传递 callerToken
+    transportResult = { authenticated: true, callerId: 'mtls-caller-1' };
+    const { approval: a2 } = await signApproval({
+      action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+    });
+    const argToken = await call('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK, callerToken: CALLER_TOKEN, approval: a2,
+    });
+    assert.equal(argToken.isError, true, JSON.stringify(argToken));
+    assert.equal(argToken.code, 'CALLER_AUTH_TOKEN_NOT_ACCEPTED');
+    assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+
+    // provider 抛错 → fail-closed
+    transportResult = new Error('mTLS handshake failed');
+    const { approval: a3 } = await signApproval({
+      action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+    });
+    const providerErr = await call('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK, approval: a3,
+    });
+    assert.equal(providerErr.isError, true, JSON.stringify(providerErr));
+    assert.equal(providerErr.code, 'CALLER_AUTH_INVALID');
+    assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), false);
+
+    // transport 已认证 → 无工具参数 token 也可审批+广播成功，审计记录 transport callerId
+    transportResult = { authenticated: true, callerId: 'mtls-caller-1' };
+    const { approval: a4, nonce: n4 } = await signApproval({
+      action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+    });
+    const ok = await call('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK, approval: a4,
+    });
+    assert.equal(ok.success, true, JSON.stringify(ok));
+    assert.equal(ok.callerId, 'mtls-caller-1');
+    assert.equal(ok.approvalNonce, n4);
+    assert.equal(await readChain(setup.chainUrl, setup.contractAddress, (c) => c.frozen()), true);
+    const audit = listAudit({ accountId: setup.accountId, limit: 100 }).find(
+      (e) => e.tool === 'smart_account_freeze' && e.ok === true,
+    );
+    assert.ok(audit);
+    assert.equal(audit.callerId, 'mtls-caller-1');
+    assert.equal(audit.approvalNonce, n4);
+
+    // 任务 16：限流配置生效（handler 路径在审批校验前拒绝超额调用）
+    process.env.MCP_BRAKE_RATE_LIMIT_MAX = '1';
+    process.env.MCP_BRAKE_RATE_LIMIT_WINDOW_MS = '60000';
+    const { approval: a5 } = await signApproval({
+      action: 'freeze', accountId: setup.accountId, contractAddress: setup.contractAddress, actor: 'emergency',
+    });
+    const limited = await call('smart_account_freeze', {
+      accountId: setup.accountId, emergencyKey: EMERGENCY_PK, approval: a5,
+    });
+    assert.equal(limited.isError, true, JSON.stringify(limited));
+    assert.equal(limited.code, 'BRAKE_RATE_LIMITED');
+  } finally {
+    try { await localClient?.close(); } catch { /* ignore */ }
+    try { await localServer?.close(); } catch { /* ignore */ }
+    __resetSmartAccountForTest();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    process.env.MCP_BRAKE_APPROVER_ADDRESS = approver.address;
+    process.env.MCP_BRAKE_CALLER_TOKEN = CALLER_TOKEN;
+    process.env.MCP_BRAKE_NONCE_STORE_FILE = NONCE_DB_FILE;
+    delete process.env.MCP_BRAKE_CALLER_AUTH_MODE;
+    delete process.env.MCP_BRAKE_RATE_LIMIT_MAX;
+    delete process.env.MCP_BRAKE_RATE_LIMIT_WINDOW_MS;
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
+  }
+});
+
+test('[任务16] 审批限流与审批人/调用方密钥轮换（旧地址/旧 token 重叠期可用，移除后拒绝）', async () => {
+  // 限流配置解析与固定窗口行为
+  assert.deepEqual(resolveBrakeRateLimitConfig({}), { max: 20, windowMs: 60_000 });
+  assert.deepEqual(
+    resolveBrakeRateLimitConfig({ MCP_BRAKE_RATE_LIMIT_MAX: '2', MCP_BRAKE_RATE_LIMIT_WINDOW_MS: '1000' }),
+    { max: 2, windowMs: 1000 },
+  );
+  assert.throws(
+    () => resolveBrakeRateLimitConfig({ MCP_BRAKE_RATE_LIMIT_MAX: '0' }),
+    (e) => e.code === 'BRAKE_PROTECTION_CONFIG_INVALID',
+  );
+  assert.throws(
+    () => resolveBrakeRateLimitConfig({ MCP_BRAKE_RATE_LIMIT_WINDOW_MS: String(24 * 3600_000) }),
+    (e) => e.code === 'BRAKE_PROTECTION_CONFIG_INVALID',
+  );
+
+  const store = new Map();
+  const env = { MCP_BRAKE_RATE_LIMIT_MAX: '2', MCP_BRAKE_RATE_LIMIT_WINDOW_MS: '1000' };
+  assert.equal(consumeBrakeRateLimit({ callerId: 'caller-a', env, store, now: 1000 }).ok, true);
+  assert.equal(consumeBrakeRateLimit({ callerId: 'caller-a', env, store, now: 1100 }).ok, true);
+  assert.throws(
+    () => consumeBrakeRateLimit({ callerId: 'caller-a', env, store, now: 1200 }),
+    (e) => e.code === 'BRAKE_RATE_LIMITED',
+  );
+  // 不同 caller 独立配额；窗口推进后重置
+  assert.equal(consumeBrakeRateLimit({ callerId: 'caller-b', env, store, now: 1200 }).ok, true);
+  assert.equal(consumeBrakeRateLimit({ callerId: 'caller-a', env, store, now: 2001 }).ok, true);
+
+  // preflight 校验非法限流/轮换配置
+  const base = {
+    MCP_BRAKE_APPROVER_ADDRESS: approver.address,
+    MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN,
+    MCP_BRAKE_NONCE_STORE_FILE: NONCE_DB_FILE,
+  };
+  const badRateMax = brakeProtectionConfigErrors({ ...base, MCP_BRAKE_RATE_LIMIT_MAX: 'abc' });
+  assert.equal(badRateMax.length, 1);
+  assert.match(badRateMax[0], /MCP_BRAKE_RATE_LIMIT_MAX/);
+  const badRateWindow = brakeProtectionConfigErrors({ ...base, MCP_BRAKE_RATE_LIMIT_WINDOW_MS: '-1' });
+  assert.equal(badRateWindow.length, 1);
+  assert.match(badRateWindow[0], /MCP_BRAKE_RATE_LIMIT_WINDOW_MS/);
+  const badRotation = brakeProtectionConfigErrors({
+    ...base,
+    MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES: '0x1234',
+    MCP_BRAKE_CALLER_TOKEN_PREVIOUS: 'short',
+  });
+  assert.equal(badRotation.length, 2);
+  assert.ok(badRotation.some((e) => /MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES/.test(e)));
+  assert.ok(badRotation.some((e) => /MCP_BRAKE_CALLER_TOKEN_PREVIOUS/.test(e)));
+
+  // 调用方 token 轮换：旧 token 在配置期间可用，移除后拒绝
+  const oldToken = 'previous-caller-token-123456';
+  const rotationEnv = {
+    MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN,
+    MCP_BRAKE_CALLER_TOKEN_PREVIOUS: oldToken,
+    MCP_BRAKE_CALLER_ID: CALLER_ID,
+  };
+  assert.deepEqual(verifyBrakeCallerToken(oldToken, rotationEnv), { callerId: CALLER_ID });
+  assert.deepEqual(verifyBrakeCallerToken(CALLER_TOKEN, rotationEnv), { callerId: CALLER_ID });
+  assert.throws(
+    () => verifyBrakeCallerToken(oldToken, { MCP_BRAKE_CALLER_TOKEN: CALLER_TOKEN }),
+    (e) => e.code === 'CALLER_AUTH_INVALID',
+  );
+
+  // 审批人密钥轮换：旧审批人在重叠期可签名，移除后拒绝；旧审批人不得是 owner/emergency
+  const oldApprover = ethers.Wallet.createRandom();
+  const now = Date.now();
+  const makeApproval = async (signer) => {
+    const nonce = `nonce-${crypto.randomUUID()}`;
+    const expiresAt = now + 60_000;
+    const message = buildBrakeApprovalMessage({
+      action: 'freeze', accountId: 'acc-rotation', contractAddress: '0x' + 'cd'.repeat(20),
+      actor: 'emergency', sessionId: '', nonce, expiresAt,
+    });
+    const signature = await signer.signMessage(message);
+    return { nonce, expiresAt, signature };
+  };
+  const approvalEnv = {
+    MCP_BRAKE_APPROVER_ADDRESS: approver.address,
+    MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES: oldApprover.address,
+  };
+  const prevApproval = await makeApproval(oldApprover);
+  const verifiedPrev = verifyBrakeApproval({
+    approval: prevApproval, action: 'freeze', accountId: 'acc-rotation',
+    contractAddress: '0x' + 'cd'.repeat(20), actor: 'emergency', env: approvalEnv, now,
+    forbiddenAddresses: [ownerAddr, emergencyAddr],
+  });
+  assert.equal(verifiedPrev.approver, oldApprover.address.toLowerCase());
+  assert.equal(verifiedPrev.nonce, prevApproval.nonce);
+
+  // 移除旧审批人后旧签名被拒
+  await assert.rejects(
+    async () => verifyBrakeApproval({
+      approval: prevApproval, action: 'freeze', accountId: 'acc-rotation',
+      contractAddress: '0x' + 'cd'.repeat(20), actor: 'emergency',
+      env: { MCP_BRAKE_APPROVER_ADDRESS: approver.address }, now,
+      forbiddenAddresses: [ownerAddr, emergencyAddr],
+    }),
+    (e) => e.code === 'APPROVAL_SIGNER_MISMATCH',
+  );
+
+  // 旧审批人等于 owner 时 fail-closed 拒绝
+  const ownerSigned = await makeApproval(new ethers.Wallet(OWNER_PK));
+  await assert.rejects(
+    async () => verifyBrakeApproval({
+      approval: ownerSigned, action: 'freeze', accountId: 'acc-rotation',
+      contractAddress: '0x' + 'cd'.repeat(20), actor: 'emergency',
+      env: {
+        MCP_BRAKE_APPROVER_ADDRESS: approver.address,
+        MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES: ownerAddr,
+      },
+      now, forbiddenAddresses: [ownerAddr, emergencyAddr],
+    }),
+    (e) => e.code === 'APPROVER_IS_OPERATION_KEY',
+  );
 });

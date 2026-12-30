@@ -73,6 +73,8 @@ import {
   isBrakeProtectionRequired,
   verifyBrakeCallerToken,
   verifyBrakeApproval,
+  resolveBrakeCallerAuthMode,
+  consumeBrakeRateLimit,
   assertBrakeProtectionReady,
   normalizeBrakeReduceLimits,
   brakeReduceLimitApprovalParams,
@@ -236,6 +238,8 @@ const dailyCumulativeStore = createDailyCumulativeStore();
 
 // 任务 9：MCP 特权刹车工具二次审批已消费 nonce（单进程防重放；多实例需共享存储）。
 const brakeApprovalConsumed = new Map();
+// 任务 16：刹车调用限流状态（单进程固定窗口；多实例需网关/共享限流）。
+const brakeRateLimitStore = new Map();
 
 /**
  * Test-only read-only session view (no secret material). Lets the suite assert
@@ -260,6 +264,7 @@ export function __resetSmartAccountForTest() {
   lastPolicyFingerprint = null;
   dailyCumulativeStore.reset();
   brakeApprovalConsumed.clear();
+  brakeRateLimitStore.clear();
   __resetBrakeRedisClientsForTest();
   __resetAuditForTest();
   __resetMetricsForTest();
@@ -627,11 +632,45 @@ async function resolvePrivilegedSigner(env, entry, role, keyParam) {
  * - 仅显式设置 MCP_BRAKE_ALLOW_LEGACY_LOCAL=1 且满足全部本地开发条件时，
  *   才允许回退 legacy 单控路径（任务 14；默认关闭）。
  */
-async function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params }) {
+async function authorizeBrakeCall({ env, entry, args, action, actor, sessionId, params, transportAuth }) {
   if (!isBrakeProtectionRequired(process.env, env.profile)) {
+    consumeBrakeRateLimit({ callerId: 'legacy-local', env: process.env, store: brakeRateLimitStore });
     return { required: false, callerId: null, approvalNonce: null, approver: null };
   }
-  const caller = verifyBrakeCallerToken(args?.callerToken, process.env);
+  const authMode = resolveBrakeCallerAuthMode(process.env);
+  let caller;
+  if (authMode === 'transport') {
+    if (typeof args?.callerToken === 'string' && args.callerToken.length > 0) {
+      const err = new Error('callerToken must not be passed in tool arguments when MCP_BRAKE_CALLER_AUTH_MODE=transport');
+      err.code = 'CALLER_AUTH_TOKEN_NOT_ACCEPTED';
+      throw err;
+    }
+    if (!transportAuth) {
+      const err = new Error('transport caller auth provider is not configured (fail-closed)');
+      err.code = 'CALLER_AUTH_REQUIRED';
+      throw err;
+    }
+    let resolved;
+    try {
+      resolved = typeof transportAuth === 'function'
+        ? await transportAuth({ action, args, sessionId })
+        : transportAuth;
+    } catch (err) {
+      const wrapped = new Error('transport caller authentication failed (fail-closed)');
+      wrapped.code = err?.code || 'CALLER_AUTH_INVALID';
+      throw wrapped;
+    }
+    if (!resolved || resolved.authenticated !== true
+        || typeof resolved.callerId !== 'string' || resolved.callerId.trim() === '') {
+      const err = new Error('transport-authenticated caller identity is required for privileged brake tools (fail-closed)');
+      err.code = 'CALLER_AUTH_REQUIRED';
+      throw err;
+    }
+    caller = { callerId: resolved.callerId.trim() };
+  } else {
+    caller = verifyBrakeCallerToken(args?.callerToken, process.env);
+  }
+  consumeBrakeRateLimit({ callerId: caller.callerId, env: process.env, store: brakeRateLimitStore });
   const approval = verifyBrakeApproval({
     approval: args?.approval,
     action,
@@ -1502,7 +1541,7 @@ async function handleSmartAccountEstimateLoss(args) {
  * isolation）；local profile 允许开发态传 anvil 私钥，但地址必须匹配该账户
  * 登记的角色地址。广播前由 ChainConnection 审计 sink fail-closed 拦截。
  */
-async function handleSmartAccountRevokeSession(args) {
+async function handleSmartAccountRevokeSession(args, ctx = {}) {
   const { accountId, sessionId } = args || {};
   if (!sessionId || !/^(0x)?[0-9a-fA-F]{64}$/.test(String(sessionId))) {
     return toolFailure('sessionId must be 32-byte hex (0x + 64 hex)');
@@ -1526,7 +1565,7 @@ async function handleSmartAccountRevokeSession(args) {
   }
   let auth;
   try {
-    auth = await authorizeBrakeCall({ env, entry, args, action: 'revoke_session', actor, sessionId });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'revoke_session', actor, sessionId, transportAuth: ctx?.brakeCallerAuth });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1583,7 +1622,7 @@ async function handleSmartAccountRevokeSession(args) {
 }
 
 /** 紧急冻结整个账户（合约仅 emergency 可调用；INV-006 刹车）。 */
-async function handleSmartAccountFreeze(args) {
+async function handleSmartAccountFreeze(args, ctx = {}) {
   let env;
   try {
     env = await resolveChainEnv();
@@ -1598,7 +1637,7 @@ async function handleSmartAccountFreeze(args) {
   }
   let auth;
   try {
-    auth = await authorizeBrakeCall({ env, entry, args, action: 'freeze', actor: 'emergency', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'freeze', actor: 'emergency', sessionId: '', transportAuth: ctx?.brakeCallerAuth });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1648,7 +1687,7 @@ async function handleSmartAccountFreeze(args) {
 }
 
 /** 解除冻结（合约仅 owner 且需经过 RECOVERY_COOLDOWN；INV-006）。 */
-async function handleSmartAccountUnfreeze(args) {
+async function handleSmartAccountUnfreeze(args, ctx = {}) {
   let env;
   try {
     env = await resolveChainEnv();
@@ -1663,7 +1702,7 @@ async function handleSmartAccountUnfreeze(args) {
   }
   let auth;
   try {
-    auth = await authorizeBrakeCall({ env, entry, args, action: 'unfreeze', actor: 'owner', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'unfreeze', actor: 'owner', sessionId: '', transportAuth: ctx?.brakeCallerAuth });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1713,7 +1752,7 @@ async function handleSmartAccountUnfreeze(args) {
 }
 
 /** 任务 10：紧急暂停执行（合约仅 emergency 可调用；INV-006 刹车）。 */
-async function handleSmartAccountPause(args) {
+async function handleSmartAccountPause(args, ctx = {}) {
   let env;
   try {
     env = await resolveChainEnv();
@@ -1728,7 +1767,7 @@ async function handleSmartAccountPause(args) {
   }
   let auth;
   try {
-    auth = await authorizeBrakeCall({ env, entry, args, action: 'pause', actor: 'emergency', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'pause', actor: 'emergency', sessionId: '', transportAuth: ctx?.brakeCallerAuth });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1779,7 +1818,7 @@ async function handleSmartAccountPause(args) {
 }
 
 /** 任务 10：恢复执行（合约仅 owner 且需经过 RECOVERY_COOLDOWN；INV-006）。 */
-async function handleSmartAccountResume(args) {
+async function handleSmartAccountResume(args, ctx = {}) {
   let env;
   try {
     env = await resolveChainEnv();
@@ -1794,7 +1833,7 @@ async function handleSmartAccountResume(args) {
   }
   let auth;
   try {
-    auth = await authorizeBrakeCall({ env, entry, args, action: 'resume', actor: 'owner', sessionId: '' });
+    auth = await authorizeBrakeCall({ env, entry, args, action: 'resume', actor: 'owner', sessionId: '', transportAuth: ctx?.brakeCallerAuth });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
   }
@@ -1845,7 +1884,7 @@ async function handleSmartAccountResume(args) {
 }
 
 /** 任务 10：紧急降低会话限额（合约仅 emergency 且 reduce-only；审批必须绑定 maxPerTx/maxDaily）。 */
-async function handleSmartAccountEmergencyReduceLimit(args) {
+async function handleSmartAccountEmergencyReduceLimit(args, ctx = {}) {
   const { accountId, sessionId } = args || {};
   if (!sessionId || !/^(0x)?[0-9a-fA-F]{64}$/.test(String(sessionId))) {
     return toolFailure('sessionId must be 32-byte hex (0x + 64 hex)');
@@ -1875,7 +1914,7 @@ async function handleSmartAccountEmergencyReduceLimit(args) {
   try {
     auth = await authorizeBrakeCall({
       env, entry, args, action: 'emergency_reduce_limit', actor: 'emergency',
-      sessionId, params,
+      sessionId, params, transportAuth: ctx?.brakeCallerAuth,
     });
   } catch (err) {
     return toolFailure(err.message, { code: err.code ?? null });
@@ -2735,7 +2774,7 @@ const TOOLS = [
  * Build the MCP Server wired to the tool handlers.
  * @returns {Server} an MCP Server instance (not yet connected to a transport)
  */
-export function createServer() {
+export function createServer(options = {}) {
   // Sprint 7 T2 — Deployment profile：若配置了 NEXUS_PROFILE_FILE，在创建任何
   // handler 前加载 + 校验 +（默认）注入 process.env。未配置 → no-op，行为与基线
   // 完全一致。fail-closed：缺必填 → 抛错拒绝启动。
@@ -2748,6 +2787,22 @@ export function createServer() {
     // 任务 9：生产/严格模式必须同时配置调用方认证 + 独立二次审批，缺项拒绝启动。
     assertBrakeProtectionReady();
   }
+
+  // 任务 15：transport 模式下必须注入受信鉴权 provider（fail-closed 拒绝启动）。
+  const brakeCallerAuthMode = resolveBrakeCallerAuthMode(process.env);
+  const brakeCallerAuth = options?.brakeCallerAuth;
+  if (brakeCallerAuthMode === 'transport') {
+    const usable = typeof brakeCallerAuth === 'function'
+      || (brakeCallerAuth && typeof brakeCallerAuth === 'object');
+    if (!usable) {
+      const err = new Error(
+        'MCP_BRAKE_CALLER_AUTH_MODE=transport requires createServer({ brakeCallerAuth }) provider (fail-closed)',
+      );
+      err.code = 'BRAKE_TRANSPORT_AUTH_MISSING';
+      throw err;
+    }
+  }
+  const serverContext = { brakeCallerAuth };
 
   const server = new Server(
     { name: 'aegis-agent-mcp', version: process.env.MCP_VERSION || '0.3.0' },
@@ -2811,17 +2866,17 @@ export function createServer() {
         case 'smart_account_estimate_loss':
           return handleSmartAccountEstimateLoss(args);
         case 'smart_account_revoke_session':
-          return handleSmartAccountRevokeSession(args);
+          return handleSmartAccountRevokeSession(args, serverContext);
         case 'smart_account_freeze':
-          return handleSmartAccountFreeze(args);
+          return handleSmartAccountFreeze(args, serverContext);
         case 'smart_account_unfreeze':
-          return handleSmartAccountUnfreeze(args);
+          return handleSmartAccountUnfreeze(args, serverContext);
         case 'smart_account_pause':
-          return handleSmartAccountPause(args);
+          return handleSmartAccountPause(args, serverContext);
         case 'smart_account_resume':
-          return handleSmartAccountResume(args);
+          return handleSmartAccountResume(args, serverContext);
         case 'smart_account_emergency_reduce_limit':
-          return handleSmartAccountEmergencyReduceLimit(args);
+          return handleSmartAccountEmergencyReduceLimit(args, serverContext);
         case 'smart_account_audit':
           return handleSmartAccountAudit(args);
         case 'smart_account_metrics':

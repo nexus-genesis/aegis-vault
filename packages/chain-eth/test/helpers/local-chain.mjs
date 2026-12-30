@@ -17,6 +17,7 @@
  *   eth_sendRawTransaction / eth_call / eth_estimateGas
  *   eth_getTransactionReceipt / eth_getTransactionByHash / eth_getBlockByNumber
  *   eth_feeHistory (minimal) / eth_getLogs (filter by address+topics)
+ *   evm_increaseTime / evm_mine（测试时间推进：冷却/过期/滚动窗口边界）
  *
  * TIME CONTROL
  * ────────────
@@ -370,6 +371,17 @@ class LocalChain {
       }
       case 'eth_accounts':
         return [];
+      case 'evm_increaseTime': {
+        const seconds = Number(params[0]);
+        if (!Number.isFinite(seconds) || seconds < 0) {
+          throw new Error('invalid evm_increaseTime seconds');
+        }
+        this.advanceTime(Math.floor(seconds * 1000));
+        return '0x' + Math.floor(seconds).toString(16);
+      }
+      case 'evm_mine':
+        this._blockNumber += 1n;
+        return '0x0';
       default:
         throw new Error(`unsupported method: ${method}`);
     }

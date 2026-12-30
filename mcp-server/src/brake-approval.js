@@ -17,6 +17,13 @@
  *        accountId / contractAddress / actor / sessionId / nonce / expiresAt
  *      审批一次性使用（nonce 防重放）、短期有效（默认 5 分钟、上限 1 小时）。
  *
+ * 任务 15：调用方认证支持可插拔 transport 鉴权。
+ *   - `MCP_BRAKE_CALLER_AUTH_MODE=arg`（默认）：沿用工具参数 callerToken 认证；
+ *   - `MCP_BRAKE_CALLER_AUTH_MODE=transport`：由部署方通过 `createServer({ brakeCallerAuth })`
+ *     注入受信 transport/gateway 鉴权结果 `{ authenticated: true, callerId }`，不再接受
+ *     工具参数 callerToken（避免长期 token 进入模型上下文/日志）；缺 provider 或未认证
+ *     fail-closed；生产 preflight 在 transport 模式下不要求 MCP_BRAKE_CALLER_TOKEN。
+ *
  * 强制策略（任务 14 起默认强制，legacy 单控必须显式 opt-in）：
  *   - `isBrakeProtectionRequired(env, profile)` 默认恒为 true（含 local）；
  *     只有同时满足以下全部条件才允许回退 legacy 单控开发路径：
@@ -54,6 +61,10 @@ export const BRAKE_APPROVAL_DOMAIN = 'aegis-brake-approval-v1';
 export const DEFAULT_BRAKE_APPROVAL_TTL_MS = 5 * 60 * 1000;
 export const MAX_BRAKE_APPROVAL_TTL_MS = 60 * 60 * 1000;
 export const MIN_CALLER_TOKEN_LENGTH = 16;
+export const BRAKE_CALLER_AUTH_MODES = Object.freeze(['arg', 'transport']);
+export const DEFAULT_BRAKE_RATE_LIMIT_MAX = 20;
+export const DEFAULT_BRAKE_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+export const MAX_BRAKE_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 
 export const BRAKE_ACTIONS = Object.freeze([
   'revoke_session', 'freeze', 'unfreeze', 'pause', 'resume', 'emergency_reduce_limit',
@@ -67,6 +78,28 @@ function errWithCode(code, message) {
 
 function normalizeAddress(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+/** 解析逗号分隔的旧调用方 token（轮换重叠期保留）；返回 { tokens, invalid }。 */
+function parsePreviousCallerTokens(env = process.env) {
+  const raw = typeof env?.MCP_BRAKE_CALLER_TOKEN_PREVIOUS === 'string'
+    ? env.MCP_BRAKE_CALLER_TOKEN_PREVIOUS
+    : '';
+  if (!raw.trim()) return { tokens: [], invalid: false };
+  const tokens = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const invalid = tokens.some((t) => t.length < MIN_CALLER_TOKEN_LENGTH);
+  return { tokens, invalid };
+}
+
+/** 解析逗号分隔的旧审批人地址（轮换重叠期保留）；返回 { addresses, invalid }。 */
+function parsePreviousApproverAddresses(env = process.env) {
+  const raw = typeof env?.MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES === 'string'
+    ? env.MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES
+    : '';
+  if (!raw.trim()) return { addresses: [], invalid: false };
+  const addresses = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  const invalid = addresses.some((a) => !/^0x[0-9a-fA-F]{40}$/.test(a));
+  return { addresses, invalid };
 }
 
 /** 验证并规范化 32 字节 sessionId（可选 0x 前缀，输出小写 0x...）。 */
@@ -111,7 +144,85 @@ export function isLegacyBrakeLocalOptIn(env = process.env, profile = 'local') {
   if (typeof e.MCP_BRAKE_CALLER_TOKEN === 'string' && e.MCP_BRAKE_CALLER_TOKEN !== '') return false;
   if (typeof e.MCP_BRAKE_NONCE_STORE_FILE === 'string' && e.MCP_BRAKE_NONCE_STORE_FILE.trim() !== '') return false;
   if (typeof e.MCP_BRAKE_NONCE_STORE_REDIS_URL === 'string' && e.MCP_BRAKE_NONCE_STORE_REDIS_URL.trim() !== '') return false;
+  if (typeof e.MCP_BRAKE_CALLER_AUTH_MODE === 'string' && e.MCP_BRAKE_CALLER_AUTH_MODE.trim() !== '') return false;
   return true;
+}
+
+/**
+ * 解析刹车调用限流配置（每调用方固定窗口）：
+ *   MCP_BRAKE_RATE_LIMIT_MAX（默认 20，正整数）
+ *   MCP_BRAKE_RATE_LIMIT_WINDOW_MS（默认 60000，正整数且 <= 1h）
+ */
+export function resolveBrakeRateLimitConfig(env = process.env) {
+  const parse = (raw, fallback, label, maxValue) => {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n <= 0 || (maxValue && n > maxValue)) {
+      throw errWithCode(
+        'BRAKE_PROTECTION_CONFIG_INVALID',
+        `${label} must be a positive integer${maxValue ? ` <= ${maxValue}` : ''}`,
+      );
+    }
+    return n;
+  };
+  const max = parse(env?.MCP_BRAKE_RATE_LIMIT_MAX, DEFAULT_BRAKE_RATE_LIMIT_MAX, 'MCP_BRAKE_RATE_LIMIT_MAX', 10000);
+  const windowMs = parse(
+    env?.MCP_BRAKE_RATE_LIMIT_WINDOW_MS,
+    DEFAULT_BRAKE_RATE_LIMIT_WINDOW_MS,
+    'MCP_BRAKE_RATE_LIMIT_WINDOW_MS',
+    MAX_BRAKE_RATE_LIMIT_WINDOW_MS,
+  );
+  return { max, windowMs };
+}
+
+/**
+ * 消费一次刹车调用限流配额（单进程固定窗口参考实现；多实例需网关/共享限流）。
+ * @param {object} params
+ * @param {string} params.callerId
+ * @param {Record<string, string|undefined>} [params.env]
+ * @param {Map<string, {count:number, resetAt:number}>} params.store
+ * @param {number} [params.now]
+ */
+export function consumeBrakeRateLimit({
+  callerId,
+  env = process.env,
+  store,
+  now = Date.now(),
+} = {}) {
+  if (!(store instanceof Map)) {
+    throw errWithCode('BRAKE_RATE_LIMIT_STORE_INVALID', 'brake rate limit store is unavailable (fail-closed)');
+  }
+  const { max, windowMs } = resolveBrakeRateLimitConfig(env);
+  const key = typeof callerId === 'string' && callerId.trim() ? callerId.trim() : 'unknown';
+  let bucket = store.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 1, resetAt: now + windowMs };
+    store.set(key, bucket);
+    return { ok: true, remaining: max - 1 };
+  }
+  if (bucket.count >= max) {
+    throw errWithCode(
+      'BRAKE_RATE_LIMITED',
+      `brake tool rate limit exceeded for caller (max ${max} per ${windowMs} ms); retry later`,
+    );
+  }
+  bucket.count += 1;
+  return { ok: true, remaining: max - bucket.count };
+}
+
+/** 解析调用方认证模式：arg（工具参数 token，默认）或 transport（注入 transport 鉴权）。 */
+export function resolveBrakeCallerAuthMode(env = process.env) {
+  const raw = typeof env?.MCP_BRAKE_CALLER_AUTH_MODE === 'string'
+    ? env.MCP_BRAKE_CALLER_AUTH_MODE.trim().toLowerCase()
+    : '';
+  if (!raw) return 'arg';
+  if (!BRAKE_CALLER_AUTH_MODES.includes(raw)) {
+    throw errWithCode(
+      'BRAKE_PROTECTION_CONFIG_INVALID',
+      `MCP_BRAKE_CALLER_AUTH_MODE must be one of: ${BRAKE_CALLER_AUTH_MODES.join(', ')}`,
+    );
+  }
+  return raw;
 }
 
 /**
@@ -140,11 +251,36 @@ export function brakeProtectionConfigErrors(env = process.env) {
     errors.push('MCP_BRAKE_APPROVER_ADDRESS must be a valid address (0x + 40 hex)');
   }
 
-  const token = typeof e.MCP_BRAKE_CALLER_TOKEN === 'string' ? e.MCP_BRAKE_CALLER_TOKEN : '';
-  if (!token) {
-    errors.push(`MCP_BRAKE_CALLER_TOKEN is required (>= ${MIN_CALLER_TOKEN_LENGTH} chars)`);
-  } else if (token.length < MIN_CALLER_TOKEN_LENGTH) {
-    errors.push(`MCP_BRAKE_CALLER_TOKEN must be at least ${MIN_CALLER_TOKEN_LENGTH} characters`);
+  let callerAuthMode = 'arg';
+  try {
+    callerAuthMode = resolveBrakeCallerAuthMode(e);
+  } catch (err) {
+    callerAuthMode = 'invalid';
+    errors.push(err.message);
+  }
+
+  if (callerAuthMode === 'arg') {
+    const token = typeof e.MCP_BRAKE_CALLER_TOKEN === 'string' ? e.MCP_BRAKE_CALLER_TOKEN : '';
+    if (!token) {
+      errors.push(`MCP_BRAKE_CALLER_TOKEN is required (>= ${MIN_CALLER_TOKEN_LENGTH} chars)`);
+    } else if (token.length < MIN_CALLER_TOKEN_LENGTH) {
+      errors.push(`MCP_BRAKE_CALLER_TOKEN must be at least ${MIN_CALLER_TOKEN_LENGTH} characters`);
+    }
+  }
+  const previousTokens = parsePreviousCallerTokens(e);
+  if (previousTokens.invalid) {
+    errors.push(`MCP_BRAKE_CALLER_TOKEN_PREVIOUS entries must each be at least ${MIN_CALLER_TOKEN_LENGTH} characters`);
+  }
+
+  const previousApprovers = parsePreviousApproverAddresses(e);
+  if (previousApprovers.invalid) {
+    errors.push('MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES entries must be valid addresses (0x + 40 hex)');
+  }
+
+  try {
+    resolveBrakeRateLimitConfig(e);
+  } catch (err) {
+    errors.push(err.message);
   }
 
   const ttlRaw = e.MCP_BRAKE_APPROVAL_TTL_MS;
@@ -228,7 +364,19 @@ export function verifyBrakeCallerToken(providedToken, env = process.env) {
   }
   const providedDigest = crypto.createHash('sha256').update(providedToken, 'utf8').digest();
   const expectedDigest = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  if (!crypto.timingSafeEqual(providedDigest, expectedDigest)) {
+  const previous = parsePreviousCallerTokens(env);
+  if (previous.invalid) {
+    throw errWithCode(
+      'CALLER_AUTH_NOT_CONFIGURED',
+      `MCP_BRAKE_CALLER_TOKEN_PREVIOUS entries must each be at least ${MIN_CALLER_TOKEN_LENGTH} chars (fail-closed)`,
+    );
+  }
+  const previousDigests = previous.tokens.map(
+    (t) => crypto.createHash('sha256').update(t, 'utf8').digest(),
+  );
+  const matchesCurrent = crypto.timingSafeEqual(providedDigest, expectedDigest);
+  const matchesPrevious = previousDigests.some((d) => crypto.timingSafeEqual(providedDigest, d));
+  if (!matchesCurrent && !matchesPrevious) {
     throw errWithCode('CALLER_AUTH_INVALID', 'callerToken authentication failed');
   }
   return {
@@ -367,8 +515,19 @@ export function verifyBrakeApproval({
     );
   }
   const approver = normalizeAddress(approverRaw);
+  const previousApprovers = parsePreviousApproverAddresses(env);
+  if (previousApprovers.invalid) {
+    throw errWithCode(
+      'BRAKE_APPROVAL_NOT_CONFIGURED',
+      'MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES entries must be valid addresses (fail-closed)',
+    );
+  }
+  const allowedApprovers = new Set([
+    approver,
+    ...previousApprovers.addresses.map(normalizeAddress),
+  ]);
   const forbidden = new Set((forbiddenAddresses || []).map(normalizeAddress).filter(Boolean));
-  if (forbidden.has(approver)) {
+  if (allowedApprovers.has(approver) && forbidden.has(approver)) {
     throw errWithCode(
       'APPROVER_IS_OPERATION_KEY',
       'configured approver address must be independent from the account owner/emergency operation keys (dual control required)',
@@ -412,7 +571,14 @@ export function verifyBrakeApproval({
   } catch {
     throw errWithCode('APPROVAL_INVALID_SIGNATURE', 'brake approval signature is malformed or does not match the bound parameters');
   }
-  if (recovered !== approver) {
+  const signerForbidden = [...allowedApprovers].find((a) => forbidden.has(a));
+  if (signerForbidden) {
+    throw errWithCode(
+      'APPROVER_IS_OPERATION_KEY',
+      'configured approver/previous approver address must be independent from the account owner/emergency operation keys (dual control required)',
+    );
+  }
+  if (!allowedApprovers.has(recovered)) {
     throw errWithCode(
       'APPROVAL_SIGNER_MISMATCH',
       `brake approval signer ${recovered} does not match configured approver ${approver}`,
@@ -460,8 +626,15 @@ export default {
   MAX_BRAKE_APPROVAL_TTL_MS,
   MIN_CALLER_TOKEN_LENGTH,
   BRAKE_ACTIONS,
+  BRAKE_CALLER_AUTH_MODES,
+  DEFAULT_BRAKE_RATE_LIMIT_MAX,
+  DEFAULT_BRAKE_RATE_LIMIT_WINDOW_MS,
+  MAX_BRAKE_RATE_LIMIT_WINDOW_MS,
   normalizeApprovalSessionId,
   resolveBrakeApprovalTtlMs,
+  resolveBrakeCallerAuthMode,
+  resolveBrakeRateLimitConfig,
+  consumeBrakeRateLimit,
   isLegacyBrakeLocalOptIn,
   isBrakeProtectionRequired,
   brakeProtectionConfigErrors,

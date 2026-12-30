@@ -1,7 +1,7 @@
 # SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~12 补充）
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（任务 3~11 已推送至 `origin/security/p0-remediation`；任务 12~14 为本地提交）
+> 分支：`security/p0-remediation`（任务 3~11 已推送至 `origin/security/p0-remediation`；任务 12~18 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 未修改）
 > 约束：只做安全修复、不扩展功能；修改前先复现/先失败；未删除或篡改原有失败测试；未执行真实链上支付/部署/生产配置变更；未提交 `main`。
 
@@ -32,7 +32,7 @@
 | P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
-| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口；特权刹车工具无调用方认证/二次审批；缺 pause/resume/emergencyReduceLimit 工具；审批 nonce 仅进程内存 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产 preflight 强制配置；任务 10 新增 pause/resume/emergency_reduce_limit 工具并接入同一认证/审批/审计包装；任务 12 新增审批 nonce SQLite 同机持久化/共享存储；任务 13 新增跨主机 Redis Lua（ZSET）原子 nonce 存储并纳入生产 preflight，二者恰好配置其一；任务 14 将 local legacy 单控改为显式 `MCP_BRAKE_ALLOW_LEGACY_LOCAL=1` opt-in，默认所有 profile 强制认证+审批；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`brake-approval.js`、`brake-nonce-store.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`mcp-brake-approval.test.js`（12）、`mcp-brake-nonce-redis.test.js`（4）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
+| P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口；特权刹车工具无调用方认证/二次审批；缺 pause/resume/emergencyReduceLimit 工具；审批 nonce 仅进程内存 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产 preflight 强制配置；任务 10 新增 pause/resume/emergency_reduce_limit 工具并接入同一认证/审批/审计包装；任务 12 新增审批 nonce SQLite 同机持久化/共享存储；任务 13 新增跨主机 Redis Lua（ZSET）原子 nonce 存储并纳入生产 preflight，二者恰好配置其一；任务 14 将 local legacy 单控改为显式 `MCP_BRAKE_ALLOW_LEGACY_LOCAL=1` opt-in，默认所有 profile 强制认证+审批；任务 15 支持 `MCP_BRAKE_CALLER_AUTH_MODE=transport` 可插拔 transport 鉴权（不再接收工具参数 callerToken）；任务 16 增加每调用方限流与审批人/调用方密钥轮换重叠（旧地址/旧 token）；任务 17 补 pause/resume 与 freeze/unfreeze 冷却结束后成功路径本地链时间推进集成测试；任务 18 完成 `node:sqlite` experimental 依赖评估；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`brake-approval.js`、`brake-nonce-store.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js`、`packages/chain-eth/test/helpers/local-chain.mjs` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`mcp-brake-approval.test.js`（16）、`mcp-brake-nonce-redis.test.js`（4）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
 
 ## 2. 逐项修改前后
 
@@ -200,6 +200,41 @@
   - **诚实边界**：legacy 降级路径仍保留且可通过环境变量开启（仅供本地开发）；生产/严格 preflight 仍要求 approver/token + 恰好一个 nonce 存储；transport/mTLS 调用方鉴权、审批限流与审批人密钥轮换仍属后续任务。
 - **测试**：`mcp-brake-approval.test.js` 新增 1 个用例（总数 **12/12 pass**，含任务 14 默认 fail-closed 与显式 opt-in 验证）；`mcp-server` 全量 **305/305 pass**；根 Node 全量 **874/874 pass**（任务 14 后实测）。
 
+#### 任务 15 补充：MCP callerToken 可插拔 transport 鉴权（P1-5 / R-P1-5-REVOKE）
+
+- **修改前**：`callerToken` 只能通过刹车工具参数传递（LLM/日志可见）；HTTP/网关部署无法把 transport 层 mTLS/Authorization 认证结果注入 MCP server，长期共享 token 暴露在模型上下文。
+- **修改后**（`brake-approval.js`、`server.js`、测试）：
+  - 新增 `MCP_BRAKE_CALLER_AUTH_MODE=arg|transport`（默认 `arg`）与 `resolveBrakeCallerAuthMode`；非法值按 `BRAKE_PROTECTION_CONFIG_INVALID` fail-closed。
+  - `transport` 模式：`createServer({ brakeCallerAuth })` 必须注入受信 provider（对象或异步函数，返回 `{ authenticated: true, callerId }`）；未注入则启动抛 `BRAKE_TRANSPORT_AUTH_MISSING`；调用时 provider 未认证/缺少 callerId → `CALLER_AUTH_REQUIRED`；provider 抛错 → `CALLER_AUTH_INVALID`；工具参数里若仍传 `callerToken` → `CALLER_AUTH_TOKEN_NOT_ACCEPTED`（不再接受/读取参数 token）。6 个刹车处理器通过 serverContext 传递 provider。
+  - `transport` 模式生产 preflight 不再要求 `MCP_BRAKE_CALLER_TOKEN`（仍要求 approver + 恰好一个 nonce 存储）；显式配置任何 `MCP_BRAKE_CALLER_AUTH_MODE` 时 local legacy opt-in 无效。
+  - **诚实边界**：本仓库仍只提供 stdio/InMemoryTransport MCP server，**未实现 HTTP/mTLS 网关本身**；本任务交付的是可插拔鉴权接口、fail-closed 校验与测试，部署方需在真实 HTTP/stdio 网关/侧车中完成 mTLS/身份认证后注入 provider；`callerId` 的审计追溯依赖 provider 返回可信身份。
+- **测试**：`mcp-brake-approval.test.js` 新增 2 个用例（`arg/transport` 配置与 preflight；transport provider 未认证/工具参数 token 拒绝/provider 异常/成功审计 callerId）；文件 **14/14 pass**；`mcp-server` 全量 **307/307 pass**。
+
+#### 任务 16 补充：MCP 刹车调用限流与审批人/调用方密钥轮换（P1-5 / R-P1-5-REVOKE）
+
+- **修改前**：刹车工具无调用频率限制（有效凭证/审批可高频触发广播与 nonce 存储写入）；审批人地址与 callerToken 只支持单值，轮换需停机替换且无重叠期。
+- **修改后**（`brake-approval.js`、`server.js`、测试）：
+  - 新增每调用方固定窗口限流：`MCP_BRAKE_RATE_LIMIT_MAX`（默认 20，1..10000）、`MCP_BRAKE_RATE_LIMIT_WINDOW_MS`（默认 60000，1..3600000）；`resolveBrakeRateLimitConfig`、`consumeBrakeRateLimit`；超限抛 `BRAKE_RATE_LIMITED`（在审批校验/nonce 消费/广播之前拒绝）；认证前未通过不消耗配额；legacy local 路径按 `legacy-local` 键限流；`__resetSmartAccountForTest` 清空限流状态。
+  - 新增密钥轮换重叠：`MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES`（逗号分隔合法地址，与当前 approver 共同接受；轮换审批人移除旧地址后旧签名 `APPROVAL_SIGNER_MISMATCH`；旧审批人若等于 owner/emergency → `APPROVER_IS_OPERATION_KEY`）；`MCP_BRAKE_CALLER_TOKEN_PREVIOUS`（逗号分隔每项 ≥16 字符，timingSafeEqual 比对；移除后 `CALLER_AUTH_INVALID`）。preflight 校验全部旧配置合法性。
+  - **诚实边界**：限流状态为**单进程内存固定窗口**，多实例部署需在 API 网关/共享 Redis 做全局限流（本任务未实现分布式限流）；轮换仍通过环境变量清单运维，未接入 HSM/密钥管理平台自动轮换；旧审批人/旧 token 在清单中保留期间仍可签名/调用，运维需在重叠期后主动移除。
+- **测试**：`mcp-brake-approval.test.js` 新增 1 个用例（限流配置/窗口/调用方隔离/超限、preflight 非法配置、旧 token 与旧审批人重叠期可用及移除后拒绝、旧审批人禁止为 owner）并在任务 15 handler 测试中断言限流拦截 `BRAKE_RATE_LIMITED`；文件 **15/15 pass**；`mcp-server` 全量 **308/308 pass**。
+
+#### 任务 17 补充：pause/resume 与 freeze/unfreeze 冷却结束成功路径时间推进集成测试（P1-5 / R-P1-5-REVOKE）
+
+- **修改前**：既有测试仅覆盖冷却期内 `CooldownActive` 失败透传，未验证推进 1 小时冷却后 `resume`/`unfreeze` 的完整成功路径（审批、签名、广播、回读、审计）。
+- **修改后**（`packages/chain-eth/test/helpers/local-chain.mjs`、`mcp-server/test/mcp-brake-approval.test.js`）：
+  - 本地 EVM 测试链 `LocalChain` 增加 `evm_increaseTime` / `evm_mine` JSON-RPC 测试方法（调用已有内部 `advanceTime`），支持冷却/过期/滚动窗口时间推进。
+  - 新增任务 17 集成用例：`pause` 成功 → 冷却期内 `resume` 返回 `CooldownActive` 且仍 paused → `evm_increaseTime(3601)` → 新 nonce `resume` 成功、链上 paused=false、审计 `account.resume` ok=true/callerId/approvalNonce/paused=false；`freeze`/`unfreeze` 同理验证 frozen=false 与审计。
+  - **诚实边界**：时间推进是在本地 `@ethereumjs` 测试链（非真实测试网/anvil）上模拟；真实网络区块时间、gas 价格波动与多节点确认仍需测试网演练。
+- **测试**：`mcp-brake-approval.test.js` 新增 1 个用例（文件 **16/16 pass**）；`mcp-server` 全量 **309/309 pass**；根 Node 全量 **878/878 pass**（任务 17 后实测）。
+
+#### 任务 18 评估：`node:sqlite` experimental 依赖
+
+- **现状**：`createSqliteSpendLedger`（`packages/guardrail-x402/src/index.js`）与 `consumeSqliteBrakeApprovalNonce`（`mcp-server/src/brake-nonce-store.js`）动态 `require('node:sqlite')`；Node 运行时标记为 experimental（Stability 1.1，加载会输出 `ExperimentalWarning: SQLite is an experimental feature`），API 可能随 Node 版本变化；仅在配置 SQLite 路径时导入/使用，运行在 Node ≥ 22.5（缺失时均 fail-closed：账本构造抛错 / `APPROVAL_STORE_UNAVAILABLE`），不会静默退回内存。
+- **评估替代**：`better-sqlite3`/`sqlite3` 需原生模块编译与预编译二进制供应链（CI Windows/Linux 矩阵复杂度高）；`sql.js` 为 WASM 内存库，无多进程文件锁，不适合作为多实例共享账本；Redis/DB 是跨主机生产推荐（任务 8/13 适配器）。
+- **结论与缓解**：保留 `node:sqlite` 作为**本地/同机参考适配器**，不做跨主机生产依赖；已隔离为两个 fail-closed 边界模块，CI 矩阵固定 Node 22.x/24.x 以捕获 API 漂移且根 pin 测试防回退；建议生产部署优先使用 Redis/托管数据库适配器；后续若需支持 Node 18 或长期 LTS 稳定性，可将 SQLite 适配器替换为 `better-sqlite3` 实现同一接口（未在本轮变更）。
+- **诚实边界**：Node 22.x/24.x 本地均通过，但未在 Node 未来非 LTS 版本或其它 SQLite 实现上验证；实验性警告保留（未通过 `--no-warnings` 掩盖）。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -240,9 +275,9 @@
 
 ## 3. 约束与回滚说明
 
-- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3~11 已推送至 `origin/security/p0-remediation`，任务 12~14 为本地提交（未推送）。
+- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3~11 已推送至 `origin/security/p0-remediation`，任务 12~18 为本地提交（未推送）。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
 - 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
-- 回滚方式：按提交逆序执行 `git revert`（从任务 14 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
+- 回滚方式：按提交逆序执行 `git revert`（从任务 18 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
