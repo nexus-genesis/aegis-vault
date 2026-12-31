@@ -16,7 +16,7 @@
 | Nonce 防重放 | **链上硬强制** | **链下软约束**（仅 ed25519 签名，无链上 nonce 状态） |
 | 自我提权（改额度/加 owner/升级） | **链上拒绝**（`SELF_ESCALATION_ACTIONS`） | 不适用/无链上账户策略 |
 | 紧急制动（pause/freeze/revoke/reduce） | **链上强制** | 无链上机制（需链下控制） |
-| 根身份 PQC→地址绑定 | 链下签名记录 + 独立 `RootIdentityRegistry`（任务 4；链上不验 ML-DSA、受信 `registryKey`、`SmartAccount` 未强制） | 链下声明，无 Program 内根身份注册表（P1-2 注册表不覆盖 Solana） |
+| 根身份 PQC→地址绑定 | 链下签名记录 + 独立 `RootIdentityRegistry`（任务 4）；任务 19 `SmartAccount.bindRootRegistry` 后强制 `registerRootBoundSession`（根 active + `record.ethAddress == agentEvmAddress`）、`executeFromAgent` 实时校验根 active、`cascadeRootRevocation`/分页物化撤销（链上不验 ML-DSA、受信 `registryKey`、未绑定 registry 的旧部署仍 legacy） | 链下声明，无 Program 内根身份注册表（P1-2 注册表不覆盖 Solana） |
 
 ## 2. 机器可读标记
 

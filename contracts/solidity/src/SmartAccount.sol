@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import { DenyList } from "./DenyList.sol";
+import { RootIdentityRegistry } from "./RootIdentityRegistry.sol";
 
 /**
  * @title Aegis Vault SmartAccount (Solidity port)
@@ -79,6 +80,22 @@ contract SmartAccount {
      * canonical digest is built from (see _hashIntent); packing it into a
      * struct also keeps the ABI flat enough to avoid stack-too-deep.
      */
+    /** 任务 19：根绑定会话注册参数（calldata struct 规避 13 个参数的 stack-too-deep）。 */
+    struct SessionRegistration {
+        bytes32 sessionId;
+        string agentId;
+        address agentEvmAddress;
+        uint256 issuedAt;
+        uint256 expiresAt;
+        uint256 maxPerTx;
+        uint256 maxDaily;
+        string[] allowedChains;
+        string[] allowedAssets;
+        string[] allowedContracts;
+        string[] allowedMethods;
+        string[] allowedRecipients;
+    }
+
     struct IntentFields {
         bytes32 sessionId;
         string action;
@@ -139,6 +156,18 @@ contract SmartAccount {
     mapping(bytes32 => uint256) public sessionLastNonce;
     mapping(bytes32 => BucketRing) internal _sessionRings;
 
+    // ── P1-2 强制根身份绑定（任务 19，追加存储槽，不改变既有槽位） ─────────
+    // rootRegistry 一经 bindRootRegistry 设置即不可更换；非零后：
+    //   - 旧 registerSession() 拒绝（RootBindingRequired），只能走
+    //     registerRootBoundSession()；
+    //   - executeFromAgent() 每次校验绑定根仍 active 且 ethAddress 与 session
+    //     agentEvmAddress 一致（根撤销/轮换/过期即时级联失效）；
+    //   - cascadeRootRevocation() 可物化批量标记 sessions[].revoked = true。
+    // 未调用 bindRootRegistry 的旧部署保持 legacy 行为（仅在迁移期兼容）。
+    RootIdentityRegistry public rootRegistry;
+    mapping(bytes32 => bytes32) public sessionRootId;
+    mapping(bytes32 => bytes32[]) internal _rootSessions;
+
     // ── EIP-712 domain / type hashes (must match canonical.js) ────────────
     string public constant DOMAIN_NAME = "AegisVault";
     string public constant DOMAIN_VERSION = "2";
@@ -187,6 +216,9 @@ contract SmartAccount {
         uint256 received,
         bool measured
     );
+    event RootRegistryBound(address indexed registry, address indexed by);
+    event SessionRootBound(bytes32 indexed sessionId, bytes32 indexed rootId, address ethAddress);
+    event RootRevocationCascaded(bytes32 indexed rootId, uint256 revokedCount, uint256 nextOffset);
 
     // ── Errors ────────────────────────────────────────────────────────────
     error NotOwner(address caller);
@@ -222,6 +254,16 @@ contract SmartAccount {
     error CooldownActive(uint256 readyAt);
     error NotPaused();
     error NotFrozen();
+    error RootRegistryNotBound();
+    error RootRegistryAlreadyBound();
+    error RootRegistryInvalid();
+    error RootBindingRequired();
+    error RootBindingInactive(bytes32 rootId);
+    error RootNotActiveForBinding(bytes32 rootId);
+    error RootAddressMismatch(bytes32 rootId, address rootEthAddress, address sessionEthAddress);
+    error RootStillActive(bytes32 rootId);
+    error InvalidRootId();
+    error InvalidCascadeLimit();
 
     // ── Constructor ───────────────────────────────────────────────────────
     constructor(address _owner, address _emergencyKey, uint256 _accountMaxDaily) {
@@ -291,6 +333,7 @@ contract SmartAccount {
         string[] calldata allowedMethods,
         string[] calldata allowedRecipients
     ) external onlyOwner notFrozen {
+        if (address(rootRegistry) != address(0)) revert RootBindingRequired();
         if (expiresAt <= issuedAt) revert InvalidSession();
         if (expiresAt <= _blockTimestampMs()) revert InvalidSession(); // no already-expired sessions
         if (agentEvmAddress == address(0)) revert InvalidAgent(); // no ghost sessions
@@ -321,6 +364,147 @@ contract SmartAccount {
         emit SessionWhitelist(
             sessionId, allowedChains, allowedAssets, contractAddrs, allowedMethods, recipientAddrs
         );
+    }
+
+    /**
+     * P1-2 任务 19：注册时必须绑定一条 RootIdentityRegistry 有效根记录：
+     *   - 根记录必须 active（存在、未撤销、未轮换、在时间窗内）；
+     *   - root.ethAddress 必须等于本会话的 agentEvmAddress（拒绝任意 ECDSA 地址
+     *     冒充根派生声明）；
+     *   - 绑定关系写入 sessionRootId / _rootSessions，供根撤销级联与执行校验。
+     * 仅在已调用 bindRootRegistry 后可用；绑定后 legacy registerSession 被禁用。
+     */
+    function registerRootBoundSession(SessionRegistration calldata p, bytes32 rootId)
+        external
+        onlyOwner
+        notFrozen
+    {
+        if (address(rootRegistry) == address(0)) revert RootRegistryNotBound();
+        if (rootId == bytes32(0)) revert InvalidRootId();
+        if (!rootRegistry.isRootActive(rootId)) revert RootNotActiveForBinding(rootId);
+        RootIdentityRegistry.RootRecord memory rec = rootRegistry.getRoot(rootId);
+        if (rec.ethAddress != p.agentEvmAddress) {
+            revert RootAddressMismatch(rootId, rec.ethAddress, p.agentEvmAddress);
+        }
+        if (p.expiresAt <= p.issuedAt) revert InvalidSession();
+        if (p.expiresAt <= _blockTimestampMs()) revert InvalidSession();
+        if (p.agentEvmAddress == address(0)) revert InvalidAgent();
+        if (p.maxPerTx == 0 && p.maxDaily == 0) revert InvalidSession();
+        if (p.maxPerTx == type(uint256).max || p.maxDaily == type(uint256).max) revert InvalidSession();
+        if (sessions[p.sessionId].agentEvmAddress != address(0)) revert SessionExists(p.sessionId);
+
+        sessions[p.sessionId] = Session({
+            id: p.sessionId,
+            agentId: p.agentId,
+            agentEvmAddress: p.agentEvmAddress,
+            issuedAt: p.issuedAt,
+            expiresAt: p.expiresAt,
+            maxPerTx: p.maxPerTx,
+            maxDaily: p.maxDaily,
+            revoked: false
+        });
+        address[] memory contractAddrs = _toAddressList(p.allowedContracts);
+        address[] memory recipientAddrs = _toAddressList(p.allowedRecipients);
+        Whitelist storage w = whitelists[p.sessionId];
+        w.chains = _toHashed(p.allowedChains);
+        w.assets = _toHashed(p.allowedAssets);
+        w.contracts = contractAddrs;
+        w.methods = _toHashed(p.allowedMethods);
+        w.recipients = recipientAddrs;
+        emit SessionRegistered(p.sessionId, p.agentId, p.agentEvmAddress);
+        emit SessionPolicy(p.sessionId, p.maxPerTx, p.maxDaily);
+        emit SessionWhitelist(
+            p.sessionId, p.allowedChains, p.allowedAssets, contractAddrs, p.allowedMethods, recipientAddrs
+        );
+        sessionRootId[p.sessionId] = rootId;
+        _rootSessions[rootId].push(p.sessionId);
+        emit SessionRootBound(p.sessionId, rootId, p.agentEvmAddress);
+    }
+
+    // ── P1-2 ROOT IDENTITY BINDING / CASCADE (任务 19) ───────────────────
+
+    /**
+     * 绑定唯一的根身份注册表。owner 独占；registry 必须是已部署合约；一经设置不可更换
+     * （避免 owner/攻击者事后替换为恶意 registry 绕过绑定）。绑定后 legacy 会话注册
+     * 被禁用；已存在的 legacy sessions 在执行时也会被 RootBindingRequired 拒绝（fail-closed）。
+     */
+    function bindRootRegistry(address registry) external onlyOwner {
+        if (address(rootRegistry) != address(0)) revert RootRegistryAlreadyBound();
+        if (registry == address(0) || registry.code.length == 0) revert RootRegistryInvalid();
+        rootRegistry = RootIdentityRegistry(registry);
+        emit RootRegistryBound(registry, msg.sender);
+    }
+
+    /**
+     * 根撤销/轮换/过期级联：一旦 registry 判定 rootId 不再 active，任何人都可调用本函数
+     * 把该根下所有会话物化标记为 revoked（幂等）。执行路径同时做实时 isRootActive 校验，
+     * 因此即使无人调用本函数，根失效后旧会话也无法执行。
+     */
+    function cascadeRootRevocation(bytes32 rootId) external returns (uint256 revokedCount) {
+        _requireRootInactiveForCascade(rootId);
+        bytes32[] storage ids = _rootSessions[rootId];
+        for (uint256 i = 0; i < ids.length; i++) {
+            bytes32 sid = ids[i];
+            Session storage s = sessions[sid];
+            if (!s.revoked) {
+                s.revoked = true;
+                revokedCount++;
+                emit SessionRevoked(sid);
+            }
+        }
+        emit RootRevocationCascaded(rootId, revokedCount, 0);
+    }
+
+    /**
+     * 分页版级联（每个根会话数很大时避免单笔交易超 block gas limit）。
+     * 返回 nextOffset=0 表示已处理完；否则下次从 nextOffset 继续。
+     */
+    function cascadeRootRevocationPaged(bytes32 rootId, uint256 offset, uint256 limit)
+        external
+        returns (uint256 nextOffset, uint256 revokedCount)
+    {
+        _requireRootInactiveForCascade(rootId);
+        if (limit == 0) revert InvalidCascadeLimit();
+        bytes32[] storage ids = _rootSessions[rootId];
+        if (offset >= ids.length) {
+            emit RootRevocationCascaded(rootId, 0, 0);
+            return (0, 0);
+        }
+        uint256 end = offset + limit;
+        if (end < offset || end > ids.length) end = ids.length;
+        for (uint256 i = offset; i < end; i++) {
+            bytes32 sid = ids[i];
+            Session storage s = sessions[sid];
+            if (!s.revoked) {
+                s.revoked = true;
+                revokedCount++;
+                emit SessionRevoked(sid);
+            }
+        }
+        nextOffset = end >= ids.length ? 0 : end;
+        emit RootRevocationCascaded(rootId, revokedCount, nextOffset);
+    }
+
+    function _requireRootInactiveForCascade(bytes32 rootId) internal view {
+        if (address(rootRegistry) == address(0)) revert RootRegistryNotBound();
+        if (rootId == bytes32(0)) revert InvalidRootId();
+        if (rootRegistry.isRootActive(rootId)) revert RootStillActive(rootId);
+    }
+
+    /** 返回绑定到某根的全部 sessionId（审计/分页级联游标用）。 */
+    function rootSessions(bytes32 rootId) external view returns (bytes32[] memory) {
+        return _rootSessions[rootId];
+    }
+
+    /** 会话当前是否同时满足：已绑定、未撤销、根记录 active、地址一致。 */
+    function isSessionRootActive(bytes32 sessionId) external view returns (bool) {
+        if (address(rootRegistry) == address(0)) return false;
+        Session storage s = sessions[sessionId];
+        if (s.agentEvmAddress == address(0) || s.revoked) return false;
+        bytes32 rootId = sessionRootId[sessionId];
+        if (rootId == bytes32(0)) return false;
+        if (!rootRegistry.isRootActive(rootId)) return false;
+        return rootRegistry.getRoot(rootId).ethAddress == s.agentEvmAddress;
     }
 
     function revokeSession(bytes32 sessionId) external onlyOwnerOrEmergency {
@@ -478,6 +662,18 @@ contract SmartAccount {
         if (s.agentEvmAddress == address(0)) revert NotRegistered(intent.sessionId);
         if (s.revoked) revert SessionRevokedError();
         if (_blockTimestampMs() > s.expiresAt) revert SessionExpired();
+        // P1-2 任务 19：绑定 registry 后，每次执行实时校验根记录仍 active 且
+        // 地址与 session 一致；根撤销/轮换/过期立即在该调用点级联拒绝（即使
+        // 尚未有人调用 cascadeRootRevocation 物化 revoked 标记）。
+        if (address(rootRegistry) != address(0)) {
+            bytes32 boundRootId = sessionRootId[intent.sessionId];
+            if (boundRootId == bytes32(0)) revert RootBindingRequired();
+            if (!rootRegistry.isRootActive(boundRootId)) revert RootBindingInactive(boundRootId);
+            RootIdentityRegistry.RootRecord memory rootRec = rootRegistry.getRoot(boundRootId);
+            if (rootRec.ethAddress != s.agentEvmAddress) {
+                revert RootAddressMismatch(boundRootId, rootRec.ethAddress, s.agentEvmAddress);
+            }
+        }
         // Session-bound fields must match what was registered.
         if (
             keccak256(bytes(intent.agentId)) != keccak256(bytes(s.agentId)) ||
@@ -591,6 +787,11 @@ contract SmartAccount {
         Session storage s = sessions[sessionId];
         if (s.agentEvmAddress == address(0) || s.revoked || _blockTimestampMs() > s.expiresAt) {
             return 0;
+        }
+        // P1-2 任务 19：根身份失效（撤销/轮换/过期）或未绑定时，暴露上限为 0。
+        if (address(rootRegistry) != address(0)) {
+            bytes32 boundRootId = sessionRootId[sessionId];
+            if (boundRootId == bytes32(0) || !rootRegistry.isRootActive(boundRootId)) return 0;
         }
         uint256 remaining = _currentAccountRemaining();
         // maxDaily == 0 is a hard stop, so the session contributes 0.

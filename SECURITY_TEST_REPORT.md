@@ -12,7 +12,7 @@
 | `aegis-guardrail-x402` | 30 | 42（P0-2 15 + P0-3 11 + P1-3 4 + 任务2 5 + 任务8 7） | 72 | 72 | 0 |
 | `aegis-vault`（agent-keys） | 172 | 12（P1-1 4 + 任务7 8） | 184 | 184 | 0 |
 | `aegis-chain-sol` | 6 | 1（P1-4） | 7 | 7 | 0 |
-| `aegis-chain-eth` | 92 | 16（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5） | 108 | 108 | 0 |
+| `aegis-chain-eth` | 92 | 19（P1-3 5 + P1-5 2 + 任务3 4 + 任务4 5 + 任务19 3） | 111 | 111 | 0 |
 | `mcp-server` 审计/轮转子集 | 48 | 26（P1-5 14 + 任务3 5 + 任务6 7） | 74 | 74 | 0 |
 | `examples` 一致性检查 | 6 | — | 6 | 6 | 0 |
 | `mcp-server` 全量 | 263 | 46（P1-5 14 + 任务3 5 + 任务6 7 + 任务9/10/12/14~17 16 + 任务13 4） | 309 | 309 | 0 |
@@ -34,6 +34,7 @@
 - **任务 13（2026-12-30）**：MCP 跨主机 Redis approval nonce store `MCP_BRAKE_NONCE_STORE_REDIS_URL`（服务端 Lua 单 key ZSET 原子唯一消费 + 过期清理 + 键 TTL；`ioredis` 懒加载，连接失败/异常/非法响应 `APPROVAL_STORE_UNAVAILABLE` fail-closed；`consumeBrakeApprovalNonce`/`authorizeBrakeCall` 改异步并接入 6 个处理器；preflight 要求 file/redis URL 恰好其一、非法 URL 拒绝）；新增 `mcp-brake-nonce-redis.test.js` **4 个测试**（fengari 真实 Lua VM + 内存 Redis 模拟器验证语义、并发/参数/异常、preflight 与歧义配置、真实 ioredis 不可达 fail-closed），`mcp-brake-approval.test.js` 增加 Redis 不可达处理器路径断言（仍 11/11）；`mcp-server` 全量 **304/304 pass**，root Node 全量 **873/873 pass**；**未连接真实 Redis 服务/集群**做持久化/故障切换验证。
 - **任务 14（2026-12-30）**：MCP local legacy 单控改显式 opt-in：`isBrakeProtectionRequired` 默认所有 profile（含 local）返回 true，新增 `isLegacyBrakeLocalOptIn` 仅当 `profile=local` + 显式 `MCP_BRAKE_ALLOW_LEGACY_LOCAL=1` + 非 production/strict + 未设 `MCP_BRAKE_REQUIRE_APPROVAL=1` + 未配置任何保护 env 时允许 legacy；`mcp-smart-account-brakes.test.js` 显式 opt-in 保留工具本体测试；`mcp-brake-approval.test.js` 新增 handler 用例（默认 local 无配置调用 freeze 被拒 `CALLER_AUTH_NOT_CONFIGURED` 且链上未冻结；显式 opt-in 后 legacy freeze 成功）；`mcp-server` 全量 **305/305 pass**，root Node 全量 **874/874 pass**。
 - **任务 15~18（2026-12-30）**：任务 15 `MCP_BRAKE_CALLER_AUTH_MODE=arg|transport` 可插拔 transport 鉴权 provider（缺 provider 启动 `BRAKE_TRANSPORT_AUTH_MISSING`、未认证 `CALLER_AUTH_REQUIRED`、provider 抛错 `CALLER_AUTH_INVALID`、工具参数 token 拒绝 `CALLER_AUTH_TOKEN_NOT_ACCEPTED`、成功审计 callerId；transport preflight 不要求 callerToken）；任务 16 每调用方单进程固定窗口限流（`BRAKE_RATE_LIMITED`）与 `MCP_BRAKE_APPROVER_PREVIOUS_ADDRESSES`/`MCP_BRAKE_CALLER_TOKEN_PREVIOUS` 轮换重叠（旧值可用、移除后拒绝、旧审批人禁止为 owner/emergency）；任务 17 本地 `@ethereumjs` 测试链增加 `evm_increaseTime`/`evm_mine`，集成验证 pause→冷却期内 resume 拒→推进 1h→resume 成功（paused=false、审计 ok/callerId/nonce）及 freeze/unfreeze 同理；任务 18 完成 `node:sqlite` experimental 依赖评估（见 `SECURITY_FIXES.md`）。`mcp-brake-approval.test.js` **16/16 pass**，`mcp-server` 全量 **309/309 pass**，root Node 全量 **878/878 pass**。
+- **任务 19（2026-12-30）**：SmartAccount 强制根身份绑定 + 根撤销级联（协议/合约类）：`SmartAccount.sol` 新增 `bindRootRegistry`（owner、一次性不可更换）、`registerRootBoundSession(SessionRegistration,rootId)`（要求 `RootIdentityRegistry.isRootActive(rootId)` 且 `record.ethAddress == agentEvmAddress`）、`executeFromAgent` 实时根 active/地址校验（撤销/轮换/过期即时 `RootBindingInactive`、`sessionMaxLoss=0`）、permissionless 幂等 `cascadeRootRevocation` 及分页版物化 `sessions[].revoked=true`；`ChainConnection` 新增对应方法与只读包装；`DeploySmartAccount.s.sol` 必填 `ROOT_REGISTRY_ADDR` 并绑定。新增 `contracts/solidity/test/RootBoundSmartAccount.t.sol` **14/14 pass**（含 bind 权限/不可更换、legacy 注册拒绝、各类无效根拒绝、执行成功、根撤销/过期即时拒绝、级联权限/幂等/分页、轮换、未绑定 legacy 回归）；新增 `packages/chain-eth/test/security-root-binding.test.js` **3/3 pass**（ChainConnection 参数校验 + 本地真实 EVM 链 E2E：ML-DSA 根记录→链下验签→链上 registry 注册→bind→legacy 拒绝→地址不匹配拒绝→根绑定注册→执行成功→根撤销后 `RootBindingInactive`/`sessionMaxLoss=0`→级联 `revoked=true`→`SessionRevokedError`；未绑定账户拒绝注册）。Solidity 全量 **122/122 pass**（原 108 + 14），chain-eth **111/111 pass**（原 108 + 3），根 Node 全量 **881/881 pass**（原 878 + 3）；未删除/篡改任何既有失败测试。**诚实边界**：未调用 `bindRootRegistry` 的旧部署仍 legacy/unbound；链上仍不验 ML-DSA、不证明公钥确定性派生；JS 模拟引擎与 MCP `smart_account_setup` 默认路径未接入；协议变更需独立评审与真实测试网验证。
 - 工具链需在 CI 固定：solc 0.8.24 路径与 Foundry 版本应写入 CI/文档；本地临时下载产物不提交仓库。
 
 ## 2. 执行命令
@@ -182,7 +183,7 @@ mcp-server audit/rotation subset + brakes: tests 85, pass 85, fail 0
   （audit-hashchain 11 + audit-collector 16 + audit-anchor 21 + audit-integrity-p1-5 14 + audit-production-config 5 + mcp-smart-account-brakes 7 + metrics-sprint7 11）
 mcp-server full: tests 309, pass 309, fail 0
 check-guardrail-examples.mjs: all 6 guardrail examples passed
-root npm test 汇总: tests 878, pass 878, fail 0
+root npm test 汇总: tests 881, pass 881, fail 0（任务 19 后）
 contracts/solidity (forge test v1.11.0 + solc 0.8.24): tests 108, pass 108, fail 0
   （AuditAnchor 7 + IntentVerifier 8 + RootIdentityRegistry 11 + Settlement 13 + SmartAccount 34 + V21 25 + V2 7 + P1-3 WhitelistFailClosed 3）
 contracts/solana/aegis-guard (cargo test, GNU target + MSYS2 gcc): tests 23, pass 23, fail 0

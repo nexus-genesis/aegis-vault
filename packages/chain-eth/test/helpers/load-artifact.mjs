@@ -30,12 +30,37 @@ export const DEFAULT_ARTIFACT_PATH = join(
   'SmartAccount.json',
 );
 
+export const DEFAULT_ROOT_REGISTRY_ARTIFACT_PATH = join(
+  REPO_ROOT,
+  'contracts',
+  'solidity',
+  'out',
+  'RootIdentityRegistry.sol',
+  'RootIdentityRegistry.json',
+);
+
 /**
  * Load the compiled SmartAccount artifact.
  * @returns {{ abi: object[], bytecode: { object: string } } | null}
  */
 export function loadSmartAccountArtifact() {
   const path = process.env.SMART_ACCOUNT_ARTIFACT || DEFAULT_ARTIFACT_PATH;
+  if (!existsSync(path)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    if (!raw.abi || !raw.bytecode?.object) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load the compiled RootIdentityRegistry artifact (task 19 root-binding E2E).
+ * @returns {{ abi: object[], bytecode: { object: string } } | null}
+ */
+export function loadRootIdentityRegistryArtifact() {
+  const path = process.env.ROOT_IDENTITY_REGISTRY_ARTIFACT || DEFAULT_ROOT_REGISTRY_ARTIFACT_PATH;
   if (!existsSync(path)) return null;
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'));

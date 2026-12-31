@@ -19,20 +19,26 @@ import { SmartAccount } from "../src/SmartAccount.sol";
  *   OWNER_ADDR  (required, must own the account on-chain)
  *   EMERGENCY_ADDR (required, brake-only key)
  *   ACCOUNT_MAX_DAILY (default 1_000_000)
+ *   ROOT_REGISTRY_ADDR (required, P1-2 任务 19：已部署的 RootIdentityRegistry；
+ *     同一广播序列内调用 bindRootRegistry，绑定后仅 registerRootBoundSession 可用，
+ *     拒绝部署未绑定根身份的 legacy 账户)
  */
 contract DeploySmartAccount is Script {
     function run() external returns (SmartAccount deployed) {
         address owner = vm.envAddress("OWNER_ADDR");
         address emergency = vm.envAddress("EMERGENCY_ADDR");
         uint256 accountMaxDaily = vm.envOr("ACCOUNT_MAX_DAILY", uint256(1_000_000));
+        address rootRegistry = vm.envAddress("ROOT_REGISTRY_ADDR");
 
         vm.startBroadcast();
         deployed = new SmartAccount(owner, emergency, accountMaxDaily);
+        deployed.bindRootRegistry(rootRegistry);
         vm.stopBroadcast();
 
         console2.log("SmartAccount deployed at:", address(deployed));
         console2.log("  owner:", owner);
         console2.log("  emergencyKey:", emergency);
         console2.log("  accountMaxDaily:", accountMaxDaily);
+        console2.log("  rootRegistry:", rootRegistry);
     }
 }

@@ -220,13 +220,19 @@
     - **诚实边界**：现有 ETH 派生以 PQC 私钥哈希为种子，公钥无法反推地址，因此记录是“PQC 根私钥持有者签名的地址声明”，不是公钥确定性派生证明；链上 registry 是受信 `registryKey` 管理员清单，不是 trustless PQC 验签；`SmartAccount` 不自动强制 session 地址等于记录地址；`revokeRootIdentity` 不替代 `revokeSession`（旧会话仍需撤销）；Solana 地址仅记录为字段；任务 5 已新增 `aegis-guard` Program/PDA 源码但未部署/未 runtime E2E，Solana 当前仍按链下软约束对待。
     - **测试**：`contracts/solidity/test/RootIdentityRegistry.t.sol` 11 个（权限、参数校验、注册/读取、重复拒绝、轮换标记旧 superseded、非法轮换、撤销与重复撤销、已撤销不可轮换、时间窗、未知根）；`packages/chain-eth/test/security-root-identity.test.js` 5 个（生成/验证/派生地址一致；篡改 `ethAddress`/`expiresAt`/`derivationVersion`/`rootSignature`/`pqcPublicKey` 被检测；过期/未生效与 `checkTime:false`；`supersedes` 纳入签名/`recordHash`；registry 参数与零值 `solAddress` 确定性）。Solidity 108/108、chain-eth 108/108、root Node 835/835 通过。
 
+- **任务 19（强制绑定与根撤销级联，协议/合约类）**：
+  - `SmartAccount.sol` 追加 `rootRegistry` / `sessionRootId` / `_rootSessions`（不改变既有槽位）：`bindRootRegistry(address)`（onlyOwner，非零且有代码，**一经绑定不可更换**）；绑定后 legacy `registerSession` 拒绝（`RootBindingRequired`），新增 `registerRootBoundSession(SessionRegistration,bytes32 rootId)` 要求 `rootRegistry.isRootActive(rootId)` 且 `record.ethAddress == agentEvmAddress`；`executeFromAgent` 每次实时校验根 active 与地址一致（根撤销/轮换/过期**立即拒绝执行**），`sessionMaxLoss` 根失效归零；`cascadeRootRevocation(rootId)`（permissionless，仅根 inactive 可调用，幂等）物化 `sessions[].revoked=true`，并提供分页版 `cascadeRootRevocationPaged`、`rootSessions`、`isSessionRootActive`。
+  - `RootIdentityRegistry.sol` 注释更新为与 SmartAccount 绑定契约；`ChainConnection` 新增 `bindRootRegistry` / `registerRootBoundSession` / `cascadeRootRevocation` 与只读包装；`DeploySmartAccount.s.sol` 必填 `ROOT_REGISTRY_ADDR` 并在同一广播序列内绑定。
+  - **诚实边界**：未调用 `bindRootRegistry` 的既有部署仍为 legacy/unbound（需部署新实例迁移）；绑定后既有未绑定根的会话按 `RootBindingRequired` fail-closed；链上仍不验证 ML-DSA（受信 `registryKey` 清单），地址一致仅证明链下 PQC 根签名声明的地址与链上登记地址一致，不证明公钥确定性派生；物化 revoked 需调用 permissionless 级联（未物化前执行路径已拒绝、`sessionMaxLoss=0`）；JS 内存模拟引擎与 MCP `smart_account_setup` 默认部署路径未接入根绑定；协议/ABI/存储变更需独立评审与真实测试网验证。
+  - **测试**：`contracts/solidity/test/RootBoundSmartAccount.t.sol` 14 个（bind 权限/校验/不可更换/事件、legacy 拒绝、未绑定拒绝、未知/零/撤销/过期/未生效/地址不匹配根拒绝、成功绑定视图、执行成功、根撤销/过期即时拒绝、级联权限/幂等/分页、轮换、未绑定 legacy 回归）；`packages/chain-eth/test/security-root-binding.test.js` 3 个（ChainConnection 参数校验 + 本地真实 EVM 链 E2E：ML-DSA 记录验签 → registry 注册 → 绑定 → legacy 拒绝 → 地址不匹配拒绝 → 根绑定注册 → 执行成功 → 根撤销后 `RootBindingInactive`/`sessionMaxLoss=0` → 级联 `revoked=true` → `SessionRevokedError`；未绑定账户拒绝）。Solidity **122/122**、chain-eth **111/111**、根 Node **881/881** pass。
+
 - **建议方案**
   - 短期维持方案 A（链下 PQC 验签 + 链上 ECDSA 锚），但文档/UI 明确边界。
-  - 方案 B 的 `RootIdentityRecord` 链下签名/验签与独立 `RootIdentityRegistry` 已实现（任务 4）；后续可选：链下服务强制要求已验证记录后才允许注册 session、把 `recordHash` 锚定到 `AuditAnchor`、引入受信管理员的去信任化/多签治理。
+  - 方案 B 的 `RootIdentityRecord` 链下签名/验签与独立 `RootIdentityRegistry` 已实现（任务 4），任务 19 起新部署应绑定 registry 并使用 `registerRootBoundSession`（`DeploySmartAccount.s.sol` 强制 `ROOT_REGISTRY_ADDR`）；后续：MCP `smart_account_setup`/JS 模拟引擎接入根绑定、为旧合约部署迁移脚本/新实例、把 `recordHash` 锚定到 `AuditAnchor`、引入受信管理员的去信任化/多签治理。
   - 方案 C（链上 ML-DSA 验签）继续暂不部署（gas 1.2M–9.7M/次）。
 
 - **残余风险**
-  - 链上 `RootIdentityRegistry` 不验证 ML-DSA，写入依赖受信 `registryKey` 单点；链下无法从 PQC 公钥确定性重算 ETH 地址（仅验证签名声明）；`SmartAccount` 未强制 session 地址与记录一致；根身份撤销不会自动撤销已注册会话；链上仍只做 secp256k1 `ecrecover`，不具备后量子验签能力。
+  - 链上 `RootIdentityRegistry` 不验证 ML-DSA，写入依赖受信 `registryKey` 单点；链下无法从 PQC 公钥确定性重算 ETH 地址（仅验证签名声明）；任务 19 仅在调用 `bindRootRegistry` 的合约实例上强制根绑定与运行时级联，未绑定的既有部署仍为 legacy、需迁移；物化 `sessions[].revoked` 依赖有人调用 permissionless 级联（但执行路径已实时拒绝）；JS 模拟引擎/MCP 部署路径未接入；链上仍只做 secp256k1 `ecrecover`，不具备后量子验签能力。
 
 ---
 
@@ -390,8 +396,8 @@
   - 任务 14 补充：`isBrakeProtectionRequired` 默认恒为 true（含 local），新增 `isLegacyBrakeLocalOptIn` 仅当 `profile=local`、显式 `MCP_BRAKE_ALLOW_LEGACY_LOCAL=1`、非 production/strict、未强制 `MCP_BRAKE_REQUIRE_APPROVAL=1` 且未配置任何保护 env 时允许 legacy 单控；`mcp-smart-account-brakes.test.js` 显式 opt-in 保留工具本体测试；`mcp-brake-approval.test.js` 新增 handler 用例验证默认 local 无配置被拒（CALLER_AUTH_NOT_CONFIGURED，链上未冻结）与显式 opt-in 后 legacy 可用。
   - 任务 15~17 补充（`mcp-brake-approval.test.js` 16/16、`local-chain.mjs` 时间推进方法）：transport 鉴权模式（`MCP_BRAKE_CALLER_AUTH_MODE=transport`，缺 provider 启动失败、provider 未认证/异常 fail-closed、拒绝工具参数 callerToken、成功审计 callerId、production preflight 不要求 token）；单进程每调用方固定窗口限流（`BRAKE_RATE_LIMITED`）与审批人/callerToken 轮换重叠（旧值可用、移除后拒绝、旧审批人禁止为 owner/emergency）；本地 EVM 链 `evm_increaseTime`/`evm_mine` 推进 1h 冷却后 `resume`/`unfreeze` 成功并回读链上状态与审计；任务 18 评估 `node:sqlite` experimental（隔离 fail-closed 同机参考适配器、Node ≥22.5、CI 22.x/24.x）。
   - `mcp-server` 审计/轮转 + 刹车工具相关：**105 tests，105 pass，0 fail**（原 78 + 任务 6 7 + 任务 9/10 10 + 任务 12 1 + 任务 13 4 + 任务 14 1 + 任务 15 2 + 任务 16 1 + 任务 17 1）。
-  - `packages/chain-eth`：**108 tests，108 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5；重建 artifact 后基线失败消除）；Solidity 全量 **108/108 pass**（含任务 4 `RootIdentityRegistryTest` 11）。
-  - `mcp-server` 全量：**309 tests，309 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9/10/12/14~17 `mcp-brake-approval.test.js` 16 + 任务 13 `mcp-brake-nonce-redis.test.js` 4）；root Node 全量 **878/878 pass**（含任务 11 根目录 CI pin 测试 1）。
+  - `packages/chain-eth`：**111 tests，111 pass，0 fail**（含 P1-5 2 + 任务 3 `security-broadcast-audit.test.js` 4 + 任务 4 `security-root-identity.test.js` 5 + 任务 19 `security-root-binding.test.js` 3；重建 artifact 后基线失败消除）；Solidity 全量 **122/122 pass**（含任务 4 `RootIdentityRegistryTest` 11 + 任务 19 `RootBoundSmartAccountTest` 14）。
+  - `mcp-server` 全量：**309 tests，309 pass，0 fail**（含 P1-5 14 + 任务 3 `audit-production-config.test.js` 5 + 任务 6 `mcp-smart-account-brakes.test.js` 7 + 任务 9/10/12/14~17 `mcp-brake-approval.test.js` 16 + 任务 13 `mcp-brake-nonce-redis.test.js` 4）；root Node 全量 **881/881 pass**（含任务 11 根目录 CI pin 测试 1 与任务 19 根绑定 3）。
   - **任务 11 CI 工具链**：`.github/workflows/ci.yml` 固定 Foundry v1.11.0 + solc 0.8.24 + Node 22.x/24.x（`node:sqlite` 需 ≥22.5）+ Rust 1.101.0 `cargo test --locked`；`security/**` 分支触发；CI 改跑全量 `npm test`；新增 `test/ci-toolchain-pins.test.js` 防回退。**未实际触发 GitHub Actions**，首次真实 CI 运行仍需确认 runner 工具链拉取与 Linux 编译。
 
 - **残余风险**

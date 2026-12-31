@@ -1,7 +1,7 @@
 # SECURITY_RESIDUAL_RISKS — 安全整改残余风险与未解决项
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（任务 3~11 已推送 `origin/security/p0-remediation`；任务 12~18 为本地提交）
+> 分支：`security/p0-remediation`（任务 3~11 已推送 `origin/security/p0-remediation`；任务 12~19 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 不修改）
 > 说明：本清单只记录**修复后仍存在**的风险、环境缺口与未实现能力，不把 `IMPLEMENTED/TESTED` 表述为 `PRODUCTION-READY`。
 
@@ -10,7 +10,7 @@
 | ID | 残余风险 | 影响 | 当前状态 | 补偿控制 / 下一步 |
 |---|---|---|---|---|
 | R-P1-1 | 本地 `spawnSigner` 无法抵御“父进程完全失陷”；任务 7 已提供外部 KMS/HSM 签名适配器（`external-signer.js` / HTTP provider，无 envelope/password/私钥入进程，本地验签 fail-closed），但仅 mock 测试，未接真实 KMS/HSM | 本地路径：父进程持有 envelope+password 可离线解密/驱动签名；外部路径：若父进程持有有效 provider 凭据，仍可在 provider 策略范围内请求签名（依赖 provider IAM/密钥策略/审批/限流） | **本地路径 NOT ADDRESSED；外部适配器 IMPLEMENTED + TESTED（mock）**；R-P1-1 仍打开 | 生产迁移到真实 KMS/HSM/PKCS#11：配置最小权限 IAM/密钥策略、TLS/mTLS、短时凭据轮换、独立审批/限流、监控审计与故障演练；对外不得把 mock 测试表述为已解决父进程失陷 |
-| R-P1-2 | 方案 B 已实现独立 `RootIdentityRegistry`（注册/轮换/撤销）与链下 ML-DSA 记录签名/验签；但链上不验证 ML-DSA、写入依赖受信 `registryKey`、不证明 ETH 地址由 PQC 公钥确定性派生、`SmartAccount` 未强制 session 地址等于记录地址、根撤销不自动撤销已注册会话；链上仍只认 secp256k1 `ecrecover` | 链上 registry 是受信管理员清单 + 链下签名声明，不是 trustless 链上 PQC 验签；仍无法在链上证明 PQC 派生 | **IMPLEMENTED + TESTED（方案 B，有限范围）**；链上 PQC 验签仍 **NOT IMPLEMENTED** | 链下服务注册 session 前调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress` 并拒绝无效记录；将 `recordHash` 锚定到 `AuditAnchor`；按需引入 registry 多签/治理；如需强制绑定或链上 ML-DSA 验签，需协议变更确认与独立评审；根撤销同时调用 `revokeSession` |
+| R-P1-2 | 方案 B 已实现独立 `RootIdentityRegistry`（注册/轮换/撤销）与链下 ML-DSA 记录签名/验签；任务 19 起 `SmartAccount.bindRootRegistry` 后强制根绑定会话（`registerSession` 禁用、`registerRootBoundSession` 要求根 active 且 `record.ethAddress == agentEvmAddress`），`executeFromAgent` 实时校验根 active（根撤销/轮换/过期即时拒绝），`cascadeRootRevocation` permissionless 物化 `sessions[].revoked=true`（含分页版），`DeploySmartAccount.s.sol` 必填 `ROOT_REGISTRY_ADDR` 并绑定；但**未调用 `bindRootRegistry` 的既有部署仍为 legacy/unbound**，链上仍不验证 ML-DSA、写入依赖受信 `registryKey`、不证明 ETH 地址由 PQC 公钥确定性派生，JS 内存模拟引擎与 MCP `smart_account_setup` 默认部署路径尚未接入根绑定；链上仍只认 secp256k1 `ecrecover` | 链上 registry 是受信管理员清单 + 链下签名声明，不是 trustless 链上 PQC 验签；旧合约实例与未接线路径仍可能绕过根绑定；物化 `revoked` 依赖有人调用级联（执行路径已实时拒绝） | **IMPLEMENTED + TESTED（本地：Contract 14 + chain-eth E2E 3）**；旧部署迁移、MCP/JS 引擎接线与链上 PQC 验签仍 **NOT IMPLEMENTED** | 新部署使用绑定 registry 的合约与根绑定注册流程（`DeploySmartAccount.s.sol`/`ChainConnection`），并验证链上 `rootRegistry() != 0`；将 MCP `smart_account_setup`/JS 模拟引擎接入根绑定；对旧部署做迁移/新实例替换并调用 `cascadeRootRevocation` 清理；链下服务继续调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress` 并拒绝无效记录；将 `recordHash` 锚定到 `AuditAnchor`；按需引入 registry 多签/治理；协议变更需独立安全评审与真实测试网验证；如需链上 ML-DSA 验签另立项评估 |
 | R-P1-3-SOL | ~~Solidity 白名单 fail-closed 改动未编译、未测试~~ → **已关闭** | 已用 pinned solc 0.8.24 编译 + Foundry v1.11.0 执行 97/97 合约测试（含 3 个 P1-3 专项：空数组拒绝、`"*"` 开放） | **IMPLEMENTED + TESTED** | CI 需固定 solc 0.8.24 / Foundry 版本并重跑；工具链二进制未提交仓库 |
 | R-P1-4-SOL | Solana 路径仍无**已部署/已 runtime 验证**的链上 Program/PDA 硬约束；任务 5 已实现 `contracts/solana/aegis-guard` 源码（session PDA + vault token PDA + 限额/日桶/白名单/过期/nonce/撤销冻结/owner 提取 + SPL CPI）并通过 23 个 Rust 纯逻辑单元测试 | 目前链下服务失陷时 Solana 路径仍无已生效的最后一道链上防线 | **未解决（部分缓解：源码 + 单元测试，未部署）**；`CHAIN_SECURITY_MODEL` 保持 `off-chain-soft`、`programDeployed:false` | 用 Solana 工具链构建 SBF 并运行 `solana-program-test`/validator 端到端测试（初始化/入金/限额/白名单/nonce/过期/撤销冻结/提取/CPI 回滚）；替换占位 Program ID；独立评审与部署后同步 SDK 并切换模型标签 |
 
@@ -44,14 +44,14 @@
 
 - 未执行真实链上支付、资金转移、合约部署。
 - 未推送 `main`、未合并；任务 3 及之前按用户明确要求推送至 `origin/security/p0-remediation`，任务 4 未推送。
-- 未全局安装 Foundry/solc；本轮使用临时下载的 Foundry v1.11.0 与 gitignored `contracts/solidity/bin/solc-0.8.24.exe` 执行 108/108 合约测试；CI 需固定版本并重建 artifact。
+- 未全局安装 Foundry/solc；本轮使用临时下载的 Foundry v1.11.0 与 gitignored `contracts/solidity/bin/solc-0.8.24.exe` 执行 **122/122** 合约测试（原 108 + 任务 19 根绑定 14）；CI 需固定版本并重建 artifact。
 - 未全局安装 Solana/Anchor CLI；任务 5 的 Rust 测试使用临时目录 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行（23/23），`target/` 不提交、`Cargo.lock` 已提交；未构建 SBF `.so`、未部署。
 - 未修改 `NexusGenesis`（其工作区原有未提交文件/敏感文件未被触碰或 `git add`）。
 - P2 文档治理已完成主体（五级口径映射、旧承诺归档/清理、模块-源码-测试映射、未闭环差距记录）；`SECURITY_INVARIANTS.md` 正文旧三级标签的逐条替换为可选后续事项。
 
 ## 5. 风险等级汇总
 
-- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无真实 KMS/HSM 部署）、R-P1-4-SOL（Solana Program 仅有源码/单元测试，未 runtime 验证与部署）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P1-5-REVOKE 的真实 Redis 集群集成/真实 HTTP-mTLS 网关（任务 15 仅提供可插拔 provider 接口）/分布式限流（任务 16 仅单进程）/HSM-KMS 自动密钥轮换/审批人密钥托管与审批 UI（任务 9/10/12~17 已实现协议、SQLite/Redis Lua、legacy opt-in、transport 接口、单进程限流与轮换重叠及本地测试）、R-P0-3 的真实 Redis 集成与故障切换验证（任务 8 仅完成适配器 + mock Redis 测试）、R-P1-2 的链上 PQC 验签/受信 registry 去信任化与 SmartAccount 强制绑定、外部独立评审未完成（local legacy 单控已于任务 14 改为显式 opt-in 默认关闭）。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight、方案 B 根身份记录/独立注册表（有限范围）、Solana Program/PDA 源码、外部 KMS/HSM 适配器（mock）、跨主机 Redis 账本适配器（mock）、MCP 刹车认证/二次审批、local legacy 显式 opt-in、transport 鉴权接口、单进程限流/密钥轮换重叠与冷却结束成功集成测试（本地）以及 SQLite/Redis nonce 存储适配器（本地 Lua VM/模拟器）均已关闭/缓解到当前本地测试口径；Solana 链上防线需部署后才生效，KMS/Redis/多实例审批需真实基础设施集成验证后才生效。
-- **CI 工具链（任务 11）**：`.github/workflows/ci.yml` 已固定 Foundry v1.11.0 + solc 0.8.24、Node 22.x/24.x、Rust 1.101.0 + `cargo test --locked`，加入 `security/**` 触发与全量 `npm test`，并由 `test/ci-toolchain-pins.test.js` 防回退；本地基线（Node 878 / Solidity 108 / Rust 23）已复验，但**本轮未实际触发 GitHub Actions**，runner 工具链拉取、Linux 下 Solana crate 编译与 Node 22.x 全量回归仍需首次真实 CI 运行确认。
+- **阻断生产的主要未解决项**：R-P1-1（父进程失陷无真实 KMS/HSM 部署）、R-P1-4-SOL（Solana Program 仅有源码/单元测试，未 runtime 验证与部署）、R-P1-5-ANCHOR（锚定密钥托管/链上部署与运维监控）、R-P1-5-REVOKE 的真实 Redis 集群集成/真实 HTTP-mTLS 网关（任务 15 仅提供可插拔 provider 接口）/分布式限流（任务 16 仅单进程）/HSM-KMS 自动密钥轮换/审批人密钥托管与审批 UI（任务 9/10/12~17 已实现协议、SQLite/Redis Lua、legacy opt-in、transport 接口、单进程限流与轮换重叠及本地测试）、R-P0-3 的真实 Redis 集成与故障切换验证（任务 8 仅完成适配器 + mock Redis 测试）、R-P1-2 的链上 PQC 验签/受信 registry 去信任化/旧合约实例迁移与 MCP-JS 引擎根绑定接线（任务 19 已在合约提供强制绑定与级联并本地测试）、外部独立评审未完成（local legacy 单控已于任务 14 改为显式 opt-in 默认关闭）。Solidity 白名单验证、29 个基线失败、同机多进程共享账本、ChainConnection 链上审计接线、生产审计配置 preflight、方案 B 根身份记录/独立注册表、任务 19 SmartAccount 强制根绑定+运行时/物化级联（本地 Contract 14 + chain-eth E2E 3）、Solana Program/PDA 源码、外部 KMS/HSM 适配器（mock）、跨主机 Redis 账本适配器（mock）、MCP 刹车认证/二次审批、local legacy 显式 opt-in、transport 鉴权接口、单进程限流/密钥轮换重叠与冷却结束成功集成测试（本地）以及 SQLite/Redis nonce 存储适配器（本地 Lua VM/模拟器）均已关闭/缓解到当前本地测试口径；旧合约实例与未接线路径仍为 legacy，Solana 链上防线需部署后才生效，KMS/Redis/多实例审批需真实基础设施集成验证后才生效。
+- **CI 工具链（任务 11）**：`.github/workflows/ci.yml` 已固定 Foundry v1.11.0 + solc 0.8.24、Node 22.x/24.x、Rust 1.101.0 + `cargo test --locked`，加入 `security/**` 触发与全量 `npm test`，并由 `test/ci-toolchain-pins.test.js` 防回退；本地基线（Node 881 / Solidity 122 / Rust 23）已复验，但**本轮未实际触发 GitHub Actions**，runner 工具链拉取、Linux 下 Solana crate 编译与 Node 22.x 全量回归仍需首次真实 CI 运行确认。
 - **可进入受控测试网验证的前提**：CI 重建合约并全绿；开启审计落盘与锚定；账本使用共享后端；完成外部独立安全评审。
 - 结论：当前状态为 **Node 侧多项修复已实现并通过本地攻击测试**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

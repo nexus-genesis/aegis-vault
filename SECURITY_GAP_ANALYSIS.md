@@ -58,7 +58,7 @@
     删除，由收集方持久化游标暴露（收集方实现属本仓库之外，本仓库只提供契约）。
   - 测试证据：`mcp-server/test/audit-hashchain.test.js`（11 例，含重启续链/非 schema 字段篡改/
     轮转 anchor 三组复核回归）+ `audit-collector.test.js`（16 例，含真实轮转跨卷端到端、游标
-    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 309/309 pass（审计/轮转+刹车工具 105/105）、root 878/878（含任务 7 外部 KMS/HSM 适配器 8 例、任务 8 Redis 跨主机账本 7 例、任务 9/10/12/14~17 MCP 刹车认证/二次审批、pause/resume/reduce 工具、SQLite nonce 存储、legacy opt-in、transport 鉴权、限流轮换与冷却成功路径 16 例、任务 13 Redis nonce store 4 例、任务 11 CI pin 1 例）、Solidity 108/108、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
+    增量/失配/分页/跨卷游标、`/tail` 锚定与篡改、参数校验 400）。Sprint 8 时点 mcp-server 全套 189/189；**2026-12-30 当前**：重建 artifact 后 mcp-server 309/309 pass（审计/轮转+刹车工具 105/105）、root 881/881（含任务 7 外部 KMS/HSM 适配器 8 例、任务 8 Redis 跨主机账本 7 例、任务 9/10/12/14~17 MCP 刹车认证/二次审批、pause/resume/reduce 工具、SQLite nonce 存储、legacy opt-in、transport 鉴权、限流轮换与冷却成功路径 16 例、任务 13 Redis nonce store 4 例、任务 11 CI pin 1 例、任务 19 根绑定本地链 E2E 3 例）、Solidity 122/122、Solana Rust 23/23（仅纯逻辑，未 runtime E2E/未部署），详见 `SECURITY_TEST_REPORT.md`。
   - **外部锚定上链（Ⅲ）**（`audit-anchor.js` + `contracts/solidity/src/AuditAnchor.sol`）：
     `AUDIT_ANCHOR_INTERVAL_MS` gate（默认关）+ `AUDIT_ANCHOR_CONTRACT`（已部署 AuditAnchor 地址）；
     周期把审计链尾 hash 锚到链上 **append-only** 锚账本（`anchor(tailHash, entryCount)` 仅部署
@@ -73,7 +73,7 @@
     测试证据：`audit-anchor.test.js` **21 例**（replay 跨卷/篡改/断链、verify 位置绑定失配 +
     轮转 dropped 语义、gate/fail-closed、tick 全路径 stub：锚定成功/幂等跳过/拒锚/localChain
     停用/失败重试/重启 latest 对齐、锚定后重算整链 → 链上锚失配端到端）+ foundry
-    `AuditAnchor.t.sol` **7 例**（权限/单调/读取/事件）——使用临时 Foundry v1.11.0 + solc 0.8.24 执行全套 **108/108 pass**（含 P1-3 白名单专项 3、任务 4 根身份注册表 11）；CI 需固定工具链版本并重建 artifact，详见 `SECURITY_TEST_REPORT.md`。
+    `AuditAnchor.t.sol` **7 例**（权限/单调/读取/事件）——使用临时 Foundry v1.11.0 + solc 0.8.24 执行全套 **122/122 pass**（含 P1-3 白名单专项 3、任务 4 根身份注册表 11、任务 19 根绑定/级联 14）；CI 需固定工具链版本并重建 artifact，详见 `SECURITY_TEST_REPORT.md`。
     复核修复 R4（轮转深度绑定）：`AUDIT_LOG_MAX_BYTES` 轮转合法裁剪本地 `trail.count`，绝对
     `entryCount` 回退/超本地数不得再自动判篡改（会误报）——只有"已锚且仍在本地的前缀"做位置
     绑定校验（重写/插入/断链仍失配告警）；覆盖数超本地 → `dropped` 信息性（链上仅存证据）。
@@ -91,12 +91,13 @@
   - **P1-5 补充（2026-12-30，第四轮）**：已关闭/部分关闭项——事件 `eventId/seq/agentId/authorizationId/txId/eventType` 字段、重复事件拒绝、写失败抛 `AuditError`（不推进链）、`assertAuditWritable` 关键操作预检、`verifyAuditIntegrity`（checkpoint/跨卷/seq/eventId 检测修改/删除/插入/重排/乱序）、`verifyAuditAgainstAnchors({strictTail})` 严格截断告警、多实例文件锁、SmartAccount 撤销/冻结审计钩子（fail-closed）；测试 `audit-integrity-p1-5.test.js`（14）与 `security-audit-hook.test.js`（2）。
   - **P1-5 仍打开（未闭环）**：本地 checkpoint 与日志同目录（可被同权限攻击者同时删除）→ 需生产开启链上锚定/集中收集游标；`AuditAnchor` 锚定服务默认关闭、anchoringKey 托管未在 KMS；`AUDIT_REQUIRE_DURABLE` 默认关。**任务 3 已补**：`ChainConnection` 7 个链上特权操作广播前审计（fail-closed）、`server.js` 注入统一 `recordAudit`、生产启动 `assertAuditProductionReady` 缺项拒绝启动。**任务 6 已补**：`smart_account_revoke_session` / `smart_account_freeze` / `smart_account_unfreeze` MCP 工具（owner/emergency 角色签名校验、非 local 拒绝私钥参数、广播前 `assertAuditWritable`、完成/失败审计、session revoked 元数据持久化）；**任务 9 已补**：调用方 `callerToken` 常量时间认证 + 独立审批人单次 EIP-191 签名二次审批（绑定 action/accountId/contractAddress/actor/sessionId/nonce/expiresAt，TTL 上限、防重放、审批人不得等于 owner/emergency、生产严格启动 preflight、审计/响应记录 callerId/approvalNonce）；**任务 12 已补**：审批 nonce SQLite 持久化/共享存储 `MCP_BRAKE_NONCE_STORE_FILE`（同机多实例/重启防重放，生产严格 preflight 强制）；**任务 13 已补**：跨主机 `MCP_BRAKE_NONCE_STORE_REDIS_URL`（服务端 Lua 单 key ZSET 原子唯一消费 + 过期清理 + 键 TTL + `ioredis` fail-closed，preflight 要求 file/redis 恰好其一；未连接真实 Redis 集群做持久化/故障切换验证）；**任务 14 已补**：`isBrakeProtectionRequired` 默认强制（含 local），仅显式 `MCP_BRAKE_ALLOW_LEGACY_LOCAL=1` 且本地非生产严格、无任何保护 env 时回退 legacy 单控；**任务 15~18 已补**：`MCP_BRAKE_CALLER_AUTH_MODE=transport` 可插拔 transport 鉴权 provider（拒绝工具参数 callerToken，缺 provider/未认证 fail-closed；真实 HTTP/mTLS 网关未实现）、每调用方单进程固定窗口限流（分布式限流未实现）、审批人/callerToken 轮换重叠 env（HSM/KMS 自动轮换未接）、本地链时间推进 resume/unfreeze 冷却结束成功路径集成测试、`node:sqlite` experimental 评估（保留隔离 fail-closed 同机参考适配器）。残余：真实 Redis 集群集成、真实 HTTP/mTLS 网关与分布式限流、审批人密钥托管/审批 UI/HSM 自动轮换、外部独立安全评审。**任务 10 已补**：`smart_account_pause` / `smart_account_resume` / `smart_account_emergency_reduce_limit` 工具，同一认证/审批/审计包装，reduce 审批绑定 sessionId 与 maxPerTx/maxDaily params；resume 冷却结束成功路径需时间推进集成测试。以上见 `SECURITY_RESIDUAL_RISKS.md` R-P1-5-*。
 
-### GAP-003 — PQC 根身份链上注册/轮换/撤销缺失（部分闭环：任务 4 方案 B 已实现；链上 PQC 验签仍 Open）
+### GAP-003 — PQC 根身份链上注册/轮换/撤销缺失（部分闭环：任务 4 方案 B + 任务 19 SmartAccount 强制绑定/级联；链上 PQC 验签、旧部署迁移与 MCP/JS 接线仍 Open）
 
 - 声明：链上 `SmartAccount` 只以 secp256k1 `ecrecover` 认证已注册 EVM 地址，不证明该地址由 PQC 根派生；原无根身份注册、轮换（supersedes）与全局撤销记录。
-- 现状（任务 4）：已新增**独立** `contracts/solidity/src/RootIdentityRegistry.sol`（`registryKey` 管理注册/轮换/撤销/时间窗，只存 `recordHash` 承诺）与 `packages/chain-eth/src/root-identity.js`（ML-DSA 签名记录、异步验签、地址一致校验、registry 参数）；测试 Node 5 + Solidity 11。**不改 `SmartAccount` ABI/存储/验签**。
-- 仍 Open：链上不验证 ML-DSA（受信 `registryKey` 单点）；不证明 ETH 地址由 PQC 公钥确定性派生（派生依赖 PQC 私钥哈希）；`SmartAccount` 不强制 session 地址等于 `record.ethAddress`；根撤销不自动撤销已注册会话；链上 PQC 验签未实现。
-- 承接：链下服务注册 session 前强制调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress`；将 `recordHash` 锚定到 `AuditAnchor`；评估 registry 多签/治理；如需强制绑定或链上 ML-DSA 验签需协议变更确认与独立评审；对外表述必须保留“链上只认 EVM 地址、PQC 为链下根身份”的限制（INV-001/README/评估文档 §5.3 已注明）。
+- 现状（任务 4）：已新增**独立** `contracts/solidity/src/RootIdentityRegistry.sol`（`registryKey` 管理注册/轮换/撤销/时间窗，只存 `recordHash` 承诺）与 `packages/chain-eth/src/root-identity.js`（ML-DSA 签名记录、异步验签、地址一致校验、registry 参数）；测试 Node 5 + Solidity 11。
+- 现状（任务 19）：`SmartAccount.sol` 追加 `bindRootRegistry`（owner、一次性不可更换）+ `registerRootBoundSession`（根 active 且 `record.ethAddress == agentEvmAddress`）+ `executeFromAgent` 实时 `isRootActive` 校验（撤销/轮换/过期即时 `RootBindingInactive`，`sessionMaxLoss=0`）+ permissionless 幂等 `cascadeRootRevocation`/分页版物化 `revoked`；`ChainConnection` 新增对应方法与 `DeploySmartAccount.s.sol` 必填 `ROOT_REGISTRY_ADDR` 并绑定；测试 Solidity 14 + chain-eth 本地链 E2E 3。`bindRootRegistry` 后 legacy `registerSession` 被禁用。
+- 仍 Open：未调用 `bindRootRegistry` 的**既有部署仍为 legacy/unbound**（需新实例/迁移）；绑定后既有未绑定根会话 fail-closed；链上不验证 ML-DSA（受信 `registryKey` 单点）；不证明 ETH 地址由 PQC 公钥确定性派生；物化 `sessions[].revoked` 需有人调用 permissionless 级联（未调用前执行路径已实时拒绝、`sessionMaxLoss=0`）；JS 内存模拟引擎与 MCP `smart_account_setup` 默认部署路径未接入根绑定；链上 PQC 验签未实现。
+- 承接：链下服务注册 session 前强制调用 `verifyRootIdentityRecord`/`verifyRootIdentityForAddress`；新部署必须绑定 registry 并验证链上 `rootRegistry() != 0`；将 MCP `smart_account_setup`/JS 模拟引擎接入根绑定；旧部署迁移/替换并调用级联；将 `recordHash` 锚定到 `AuditAnchor`；评估 registry 多签/治理；协议变更需独立安全评审与真实测试网验证；如需链上 ML-DSA 验签另立项评估；对外表述必须保留“链上只认 EVM 地址、PQC 为链下根身份”的限制（INV-001/README/评估文档 §5.3-5.4 已注明）。
 
 ### GAP-004 — Solana 无链上硬约束 Program/PDA（部分闭环：任务 5 源码 + 23 Rust 单测；未 runtime E2E/未部署）
 

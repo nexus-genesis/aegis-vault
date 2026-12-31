@@ -97,9 +97,9 @@ RootIdentityRecord {
 
 1. **链上不验证 ML-DSA 签名**：`RootIdentityRegistry` 只验证字段一致性与状态机，写入权限由 `registryKey`（部署者/受控管理员）单点信任保证；链下 SDK 必须先用 `verifyRootIdentityRecord` 验证根签名再提交。因此该注册表是“受信管理员维护的清单 + 链下 PQC 签名 attestation”，不是 trustless 的链上 PQC 验签。
 2. **不证明地址由 PQC 公钥确定性派生**：现有 ETH 派生 `deriveEthWalletFromPQC` 以 PQC 私钥哈希为种子，公钥无法反推地址；记录证明的是“持有 PQC 根私钥者对某地址的签名声明”，链下可验签，但不能从公钥独立重算地址。
-3. **`SmartAccount` 未强制绑定**：`SmartAccount` 仍只校验 `session.agentEvmAddress`；本注册表不自动阻止注册与 `record.ethAddress` 不一致的 session，也未修改 `registerSession` 语义/存储。接入强制校验需另行协议变更与审计。
-4. **撤销粒度**：`revokeRootIdentity` 只把根记录标记为失效（`isRootActive=false`）；已注册会话仍需另行 `revokeSession`，旧派生地址不会因根撤销而在 `SmartAccount` 自动失效。
-5. Solana 地址当前仅作为记录字段声明并写入注册表，Solana 链上 Program/PDA 强制约束仍未实现。
+3. **`SmartAccount` 强制绑定（任务 19）**：`SmartAccount.bindRootRegistry(registry)`（owner、一次性不可更换）后，legacy `registerSession` 被禁用（`RootBindingRequired`），必须通过 `registerRootBoundSession(SessionRegistration,rootId)` 注册，要求 `registry.isRootActive(rootId)` 且 `record.ethAddress == agentEvmAddress`；`executeFromAgent` 每次实时校验根 active/地址一致（撤销/轮换/过期立即 `RootBindingInactive`，`sessionMaxLoss=0`）。**诚实边界**：未调用 `bindRootRegistry` 的既有部署仍为 legacy/unbound（需部署新实例/迁移）；绑定后既有未绑定根会话按 `RootBindingRequired` fail-closed；JS 模拟引擎与 MCP `smart_account_setup` 默认部署路径尚未接入；协议/ABI/存储变更需独立安全评审与真实测试网验证。
+4. **撤销粒度（任务 19 后）**：`revokeRootIdentity` 使 `isRootActive=false` 后，绑定 registry 的 `SmartAccount.executeFromAgent` 立即拒绝该根下会话（运行时级联）；`cascadeRootRevocation(rootId)`（permissionless，仅根 inactive 可调用、幂等）及分页版可遍历 `_rootSessions[rootId]` 物化 `sessions[].revoked=true` 并 emit `SessionRevoked`/`RootRevocationCascaded`。物化状态需要有人调用该函数，但未物化前执行路径已拒绝；`sessionMaxLoss` 返回 0。
+5. Solana 地址当前仅作为记录字段声明并写入注册表，Solana 链上 Program/PDA 强制约束仍未实现；任务 19 根绑定/级联仅覆盖 EVM `SmartAccount`。
 
 ## 6. 结论与状态
 
@@ -110,7 +110,8 @@ RootIdentityRecord {
 | 根身份注册记录（链下 PQC 签名可验 + 链上 commitment 清单） | IMPLEMENTED / TESTED（本地 Node 5 + Solidity 11） |
 | 根身份轮换/撤销（链上状态机 + 链下签名记录） | IMPLEMENTED / TESTED（本地 Solidity 11） |
 | 链上 PQC 验签 | NOT IMPLEMENTED（已评估暂不部署） |
-| SmartAccount 强制 session 地址 == 根记录 ethAddress | NOT IMPLEMENTED（需协议变更确认） |
-| Solana 链上 Program/PDA 约束 | NOT IMPLEMENTED（仅有链下 ed25519） |
+| SmartAccount 强制 session 地址 == 根记录 ethAddress（任务 19，`bindRootRegistry` 后） | IMPLEMENTED / TESTED（本地 Solidity 14 + chain-eth 本地链 E2E 3；未绑定 registry 的旧部署仍 legacy 需迁移） |
+| 根撤销/轮换/过期级联（任务 19：实时拒绝 + `cascadeRootRevocation`/分页物化） | IMPLEMENTED / TESTED（本地）；物化需有人调用 permissionless 级联，执行路径已实时拒绝 |
+| Solana 链上 Program/PDA 约束 | NOT IMPLEMENTED（仅有链下 ed25519 源码） |
 
-**结论**：方案 B 的独立注册表、链下 ML-DSA 记录签名/验签、注册/轮换/撤销状态机已实现并通过本地测试；保持 `SmartAccount` ABI/存储/验签不变。链上 PQC 验签、受信 admin 去信任化、SmartAccount 强制绑定与 Solana 链上约束仍为后续待办。最高状态为 `TESTED`（本地），不是 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。
+**结论**：方案 B 的独立注册表、链下 ML-DSA 记录签名/验签、注册/轮换/撤销状态机已实现并通过本地测试；任务 19 起 `SmartAccount` 可通过 `bindRootRegistry` 强制根绑定会话并在 `executeFromAgent` 实时校验根 active（撤销/轮换/过期即时拒绝），`cascadeRootRevocation`/分页版可物化撤销，`ChainConnection` 与 `DeploySmartAccount.s.sol` 已接线。仍未完成：链上 PQC 验签、受信 admin 去信任化、旧部署迁移、JS 模拟引擎/MCP 默认部署路径根绑定接线、Solana 链上约束；协议/ABI/存储变更需独立安全评审与真实测试网验证。最高状态为 `TESTED`（本地），不是 `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

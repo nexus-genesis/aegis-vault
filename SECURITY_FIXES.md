@@ -1,7 +1,7 @@
 # SECURITY_FIXES — 安全整改修复清单（第一至四轮 + 任务 2~12 补充）
 
 > 日期：2026-12-30
-> 分支：`security/p0-remediation`（任务 3~11 已推送至 `origin/security/p0-remediation`；任务 12~18 为本地提交）
+> 分支：`security/p0-remediation`（任务 3~11 已推送至 `origin/security/p0-remediation`；任务 12~19 为本地提交）
 > 范围：`aegis-vault`（`NexusGenesis` 未修改）
 > 约束：只做安全修复、不扩展功能；修改前先复现/先失败；未删除或篡改原有失败测试；未执行真实链上支付/部署/生产配置变更；未提交 `main`。
 
@@ -29,7 +29,7 @@
 | P0-2 | x402 授权快照与实际结算请求未绑定；签名窗口篡改；重放 | **TESTED** | `packages/guardrail-x402/src/index.js` | `guardrail-x402/test/security-attack.test.js`（15） |
 | P0-3 | 日预算 check-then-act 并发、无状态机/幂等、重启丢失、多实例共享 | **TESTED**（含 SQLite 多进程共享账本 + 任务 8 Redis Lua 跨主机账本适配器 mock 测试；未接真实 Redis） | `packages/guardrail-x402/src/index.js`、`src/redis-ledger.js` | `guardrail-x402/test/security-budget.test.js`（11）、`security-shared-ledger.test.js`（5）、`redis-ledger.test.js`（7） |
 | P1-1 | Signer Worker 威胁模型过度声明、错误回显/孤儿进程；父进程持有 envelope+password；无 KMS/HSM | **TESTED（本地）**；任务 7 新增外部 KMS/HSM 签名适配器 + HTTP provider（无 envelope/password/私钥入进程，mock 远程 signer 验证）；父进程完全失陷对本地 `spawnSigner` 仍 **NOT ADDRESSED**；真实 KMS/HSM 未接入 | `packages/agent-keys/src/signer.js` / `signer-worker.js` / `external-signer.js` / `index.js` | `agent-keys/test/security-signer-trust.test.js`（4）、`security-external-signer.test.js`（8） |
-| P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED**（方案 B：链下 PQC 签名记录 + 独立链上注册表；不改 `SmartAccount`；链上不验 ML-DSA） | `contracts/solidity/src/RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `contracts/solidity/test/RootIdentityRegistry.t.sol`（11）、`chain-eth/test/security-root-identity.test.js`（5） |
+| P1-2 | PQC 根身份与链上地址绑定不足 | **TESTED（本地）**（方案 B：链下 PQC 签名记录 + 独立链上注册表；任务 19 `SmartAccount` 支持强制根绑定与根撤销/轮换/过期级联，`bindRootRegistry` 后 legacy 注册禁用；链上仍不验 ML-DSA，未绑定 registry 的旧部署仍为 legacy） | `contracts/solidity/src/SmartAccount.sol`、`RootIdentityRegistry.sol`、`packages/chain-eth/src/root-identity.js`、`chain-connection.js`、`docs/security/PQC-IDENTITY-BINDING-ASSESSMENT.md` | `RootIdentityRegistry.t.sol`（11）、`RootBoundSmartAccount.t.sol`（14）、`security-root-identity.test.js`（5）、`security-root-binding.test.js`（3） |
 | P1-3 | 空白名单/缺失白名单语义 fail-open | **JS + Solidity: TESTED** | `guardrail-x402/src/index.js`、`chain-eth/src/smart-account.js`、`contracts/solidity/src/SmartAccount.sol` | `guardrail-x402/test/security-scoping.test.js`（4）、`chain-eth/test/security-whitelist.test.js`（4）、`contracts/solidity/test/WhitelistFailClosed.t.sol`（3） |
 | P1-4 | EVM/Solana 安全等级不对称且无机器可读声明 | **TESTED**（Solana 仍为链下软约束；任务 5 新增 Program/PDA 源码与 Rust 单元测试，未部署/未 runtime E2E，标签保持 `off-chain-soft`） | `chain-eth/src/smart-account.js` / `index.js`、`chain-sol/src/sol.js` / `index.js`、`contracts/solana/aegis-guard/src/{state,policy,lib}.rs`、`docs/security/CHAIN-ENFORCEMENT-MATRIX.md` | `chain-sol/test/security-model.test.js`（1）、`chain-eth/test/security-whitelist.test.js`（1）、Rust `cargo test`（23） |
 | P1-5 | 审计缺事件 ID/关联字段/重复与顺序防护；写失败静默；多实例断链；尾部截断检测缺口；撤销冻结无审计；生产审计配置未闭环；MCP 缺 revoke/freeze 工具入口；特权刹车工具无调用方认证/二次审批；缺 pause/resume/emergencyReduceLimit 工具；审批 nonce 仅进程内存 | **TESTED**（外部锚定默认关闭；任务 6 新增 revoke/freeze/unfreeze MCP 工具，链上广播前审计 fail-closed；任务 9 新增调用方 token 认证 + 独立审批人单次签名二次审批，生产 preflight 强制配置；任务 10 新增 pause/resume/emergency_reduce_limit 工具并接入同一认证/审批/审计包装；任务 12 新增审批 nonce SQLite 同机持久化/共享存储；任务 13 新增跨主机 Redis Lua（ZSET）原子 nonce 存储并纳入生产 preflight，二者恰好配置其一；任务 14 将 local legacy 单控改为显式 `MCP_BRAKE_ALLOW_LEGACY_LOCAL=1` opt-in，默认所有 profile 强制认证+审批；任务 15 支持 `MCP_BRAKE_CALLER_AUTH_MODE=transport` 可插拔 transport 鉴权（不再接收工具参数 callerToken）；任务 16 增加每调用方限流与审批人/调用方密钥轮换重叠（旧地址/旧 token）；任务 17 补 pause/resume 与 freeze/unfreeze 冷却结束后成功路径本地链时间推进集成测试；任务 18 完成 `node:sqlite` experimental 依赖评估；见残余风险） | `mcp-server/src/audit-log.js`、`audit-anchor.js`、`brake-approval.js`、`brake-nonce-store.js`、`server.js`、`chain-state-store.js`、`packages/chain-eth/src/smart-account.js`、`chain-connection.js`、`packages/chain-eth/test/helpers/local-chain.mjs` | `mcp-server/test/audit-integrity-p1-5.test.js`（14）、`audit-production-config.test.js`（5）、`mcp-smart-account-brakes.test.js`（7）、`mcp-brake-approval.test.js`（16）、`mcp-brake-nonce-redis.test.js`（4）、`chain-eth/test/security-audit-hook.test.js`（2）、`security-broadcast-audit.test.js`（4） |
@@ -235,6 +235,23 @@
 - **结论与缓解**：保留 `node:sqlite` 作为**本地/同机参考适配器**，不做跨主机生产依赖；已隔离为两个 fail-closed 边界模块，CI 矩阵固定 Node 22.x/24.x 以捕获 API 漂移且根 pin 测试防回退；建议生产部署优先使用 Redis/托管数据库适配器；后续若需支持 Node 18 或长期 LTS 稳定性，可将 SQLite 适配器替换为 `better-sqlite3` 实现同一接口（未在本轮变更）。
 - **诚实边界**：Node 22.x/24.x 本地均通过，但未在 Node 未来非 LTS 版本或其它 SQLite 实现上验证；实验性警告保留（未通过 `--no-warnings` 掩盖）。
 
+#### 任务 19 补充：SmartAccount 强制根身份绑定 + 根撤销级联（P1-2 协议/合约类）
+
+- **修改前**：`SmartAccount.registerSession` 仅校验 `agentEvmAddress != address(0)`，任意 ECDSA 地址均可被 owner 登记为 agent，链上无法要求其对应 `RootIdentityRegistry` 中已签名的根记录；根被 `revokeRootIdentity`/`rotateRootIdentity`/过期后，已注册会话在 `SmartAccount` 中仍可继续执行（需人工逐条 `revokeSession`），没有 `isRootActive` 运行时校验，也没有级联撤销物化。
+- **修改后**（`contracts/solidity/src/SmartAccount.sol`、`packages/chain-eth/src/chain-connection.js`、`contracts/solidity/script/DeploySmartAccount.s.sol`）：
+  - 追加存储槽（不改变既有布局）：`RootIdentityRegistry public rootRegistry`、`mapping(bytes32 => bytes32) public sessionRootId`、`mapping(bytes32 => bytes32[]) internal _rootSessions`。
+  - `bindRootRegistry(address registry)`（onlyOwner）：`registry` 必须非零且有合约代码；**一经绑定不可更换**（`RootRegistryAlreadyBound`/`RootRegistryInvalid`），防止 owner/攻击者事后替换恶意 registry 绕过绑定；事件 `RootRegistryBound`。
+  - `registerSession` 在 `rootRegistry != 0` 时 fail-closed 拒绝（`RootBindingRequired`）；新增 `registerRootBoundSession(SessionRegistration calldata p, bytes32 rootId)`（owner only，calldata struct 规避 13 参数 stack-too-deep）：要求 `rootRegistry` 已绑定、`rootId != 0`、`rootRegistry.isRootActive(rootId)` 为真（存在/未撤销/未轮换/时间窗内）、`rootRegistry.getRoot(rootId).ethAddress == p.agentEvmAddress`，否则分别 `RootRegistryNotBound`/`InvalidRootId`/`RootNotActiveForBinding`/`RootAddressMismatch`；写入 `sessionRootId` 与 `_rootSessions[rootId]`，事件 `SessionRootBound`。
+  - `executeFromAgent` 在 session 校验后、签名消费前新增实时根校验：绑定 registry 后要求 `sessionRootId != 0`（否则 `RootBindingRequired`）、`rootRegistry.isRootActive(rootId)`（否则 `RootBindingInactive`）、记录 `ethAddress == session.agentEvmAddress`（否则 `RootAddressMismatch`）。因此根撤销/轮换/过期在**下一笔执行调用点立即生效**（运行时级联），不依赖任何人先物化状态。
+  - `cascadeRootRevocation(rootId)`（permissionless）：仅当 `rootRegistry.isRootActive(rootId) == false`（否则 `RootStillActive`）时，遍历 `_rootSessions[rootId]` 把未撤销会话置 `revoked=true` 并 emit `SessionRevoked`，emit `RootRevocationCascaded(rootId, revokedCount, 0)`；幂等（已 revoked 不计数）。另提供 `cascadeRootRevocationPaged(rootId, offset, limit)`（`limit=0` → `InvalidCascadeLimit`；返回 `(nextOffset, revokedCount)`，`nextOffset=0` 表示完成）避免大根会话列表单笔超 gas；`rootSessions(rootId)` 查询绑定列表、`isSessionRootActive(sessionId)` 综合判断、`sessionMaxLoss` 在根未绑定/失效时返回 0。
+  - `RootIdentityRegistry.sol` 注释更新为契约：允许 SmartAccount 绑定；链上仍不验 ML-DSA。
+  - `ChainConnection` 新增 `bindRootRegistry` / `registerRootBoundSession` / `cascadeRootRevocation`（含参数校验、广播前审计 fail-closed、typed revert 解码）及 `rootRegistry/sessionRootId/isSessionRootActive/rootSessions` 只读包装；`DeploySmartAccount.s.sol` 新增必填 `ROOT_REGISTRY_ADDR` 并在同一广播序列内 `bindRootRegistry`（拒绝部署未绑定根身份的 legacy 账户）。
+  - **诚实边界**：① `bindRootRegistry` 对旧部署是可选一次性配置；**未调用它的既有合约实例仍为 legacy/unbound**（`registerSession` 可用，根不生效），需要部署新实例/迁移，不能声称已部署合约自动升级；② `bindRootRegistry` 之后已存在但未绑定根记录的 legacy 会话在执行时会被 `RootBindingRequired` 拒绝（fail-closed，需按新流程重新注册会话）；③ 链上 `RootIdentityRegistry` 仍不验证 ML-DSA（受信 `registryKey` 写清单），`record.ethAddress == session.agentEvmAddress` 是“链下 PQC 根签名声明的地址与链上登记地址一致”，仍**不证明**该 ETH 地址由 PQC 公钥确定性派生；④ 根撤销/轮换/过期在 `executeFromAgent` 实时拒绝，物化 `sessions[].revoked=true` 需有人调用 permissionless 的 `cascadeRootRevocation`（或 paged 版），但未物化前执行路径已不可用，`sessionMaxLoss` 也返回 0；⑤ JS 内存 `SmartAccount` 模拟引擎（`smart-account.js`）与 MCP `smart_account_setup` 默认部署路径本次**未**接入根绑定（MCP 仍按旧 3 参部署 legacy SmartAccount，测试保持兼容）；生产必须使用已绑定 registry 的部署（`DeploySmartAccount.s.sol`/`ChainConnection` 绑定流程）并完成 MCP 路径接线；⑥ 这是协议/ABI/存储变更，需独立安全评审与真实测试网（时间窗、gas、事件/索引）验证。
+- **测试**：
+  - 新增 `contracts/solidity/test/RootBoundSmartAccount.t.sol` **14 个**：bind owner-only/违约地址/一次性不可更换/事件；绑定后 legacy `registerSession` 拒绝；未绑定 registry 拒绝根绑定注册；未知/零/撤销/过期/未生效/地址不匹配根拒绝；成功绑定与 `sessionRootId/rootSessions/isSessionRootActive/sessionMaxLoss` 视图；根 active 时执行成功；根撤销后执行立即 `RootBindingInactive` 且 `sessionMaxLoss=0`；根过期后拒绝执行；`cascadeRootRevocation` 必须根 inactive（否则 `RootStillActive`）、permissionless、幂等、事件与 `SessionRevoked`；分页级联覆盖全部并处理非法 limit/越界 offset；未绑定 registry 级联拒绝；轮换后旧会话失效/新根新会话可执行；未绑定 legacy 账户原行为回归。
+  - 新增 `packages/chain-eth/test/security-root-binding.test.js` **3 个**（本地真实 EVM 链 `@ethereumjs/vm` + 真实 ML-DSA 根记录）：ChainConnection 参数校验 fail-closed；E2E `generateKeyPair` → `createRootIdentityRecord` → `verifyRootIdentityRecord`/`verifyRootIdentityForAddress` → 部署 `RootIdentityRegistry` 并 `registerRootIdentity` → 部署 `SmartAccount` + `bindRootRegistry` → legacy 注册被拒 `RootBindingRequired` → 错误根地址被拒 `RootAddressMismatch` → 正确根绑定注册 → 执行成功 → `revokeRootIdentity` 后 `isSessionRootActive=false`/`sessionMaxLoss=0`/模拟执行 `RootBindingInactive` → `cascadeRootRevocation` 物化 `revoked=true` → 再执行 `SessionRevokedError`；未绑定账户 `registerRootBoundSession` 返回 `RootRegistryNotBound`。
+  - 回归：Solidity **122/122 pass**（原 108 + 14；8 个既有 `new SmartAccount` 测试未改仍通过）；chain-eth **111/111 pass**（原 108 + 新 3）；根 Node 全量 **881/881 pass**（原 878 + 新 3）；未删除/篡改任何既有失败测试。
+
 ### P1-3 白名单 fail-closed（`8167cac`）
 
 - **修改前**：`guardrail-x402` 缺失维度放行；`chain-eth` JS 缺失维度 `undefined` 放行；Solidity `_inList/_inAddressList` 对空数组返回 `true`；无显式开放语义。
@@ -275,9 +292,9 @@
 
 ## 3. 约束与回滚说明
 
-- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3~11 已推送至 `origin/security/p0-remediation`，任务 12~18 为本地提交（未推送）。
+- 所有改动均在 `security/p0-remediation` 分支提交；未触碰 `main`；任务 3~11 已推送至 `origin/security/p0-remediation`，任务 12~19 为本地提交（未推送）。
 - 未修改/删除任何既有失败测试；`audit-hashchain.test.js` 的“删除尾部行 legacy 校验 ok:true”断言保持通过。
-- 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **108/108** 测试；未执行真实链上支付/部署。
+- 未全局安装 Foundry；临时使用 Foundry v1.11.0 与 gitignored `bin/solc-0.8.24.exe` 执行 Solidity **122/122** 测试（原 108 + 任务 19 根绑定 14）；未执行真实链上支付/部署。
 - 任务 5 Rust 测试使用临时目录中的 MSYS2 MinGW-w64 gcc 与 Rust `stable-x86_64-pc-windows-gnu` 工具链执行；二进制/`target/` 不提交，CI 需固定工具链与 `solana-program` 版本；未构建 SBF、未部署 Solana Program。
 - 回滚方式：按提交逆序执行 `git revert`（从任务 18 提交起逆序回退到 `98f2e43`；仅在有明确审批时执行）。
 - 状态口径：除明确标注外，所有修复为 **IMPLEMENTED + TESTED（Node 本地）**，**不是** `SECURITY-REVIEWED` 或 `PRODUCTION-READY`。

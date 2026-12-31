@@ -257,6 +257,19 @@ export class ChainConnection {
   async sessionMaxLoss(sessionId) {
     return this.contract.sessionMaxLoss(sessionId);
   }
+  /** P1-2 任务 19：当前绑定的 RootIdentityRegistry 地址（未绑定为 0x0）。 */
+  async rootRegistry() {
+    return this.contract.rootRegistry();
+  }
+  async sessionRootId(sessionId) {
+    return this.contract.sessionRootId(sessionId);
+  }
+  async isSessionRootActive(sessionId) {
+    return this.contract.isSessionRootActive(sessionId);
+  }
+  async rootSessions(rootId) {
+    return this.contract.rootSessions(rootId);
+  }
 
   /** On-chain canonical digest for a payload (cross-check with JS side). */
   async hashIntent(payload) {
@@ -357,6 +370,135 @@ export class ChainConnection {
       return { ok: true, txHash: tx.hash, receipt, sessionId };
     } catch (err) {
       return { ok: false, ...decodeFailure(err, this.contract.interface), sessionId };
+    }
+  }
+
+  /**
+   * P1-2 任务 19：绑定根身份注册表（owner 独占，一次性不可更换）。
+   * 绑定后本 SmartAccount 禁用 legacy registerSession，只允许
+   * registerRootBoundSession；executeFromAgent 实时校验根 active。
+   */
+  async bindRootRegistry({ registry, signer } = {}) {
+    const hex = String(registry ?? '').replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{40}$/.test(hex) || /^0{40}$/.test(hex)) {
+      return { ok: false, reason: `registry must be a non-zero 20-byte address, got: ${registry}` };
+    }
+    const auditFail = await this._auditBeforeBroadcast('bindRootRegistry', {
+      eventType: 'root.registry.bind',
+      registry,
+    });
+    if (auditFail) return auditFail;
+    try {
+      const tx = await this.contract
+        .connect(signer ?? this.contract.runner)
+        .bindRootRegistry(registry);
+      const receipt = await tx.wait();
+      return { ok: true, txHash: tx.hash, receipt, registry };
+    } catch (err) {
+      return { ok: false, ...decodeFailure(err, this.contract.interface) };
+    }
+  }
+
+  /**
+   * P1-2 任务 19：注册根身份绑定的会话（owner only）。要求 registry 已绑定、
+   * rootId 对应记录 active 且 record.ethAddress === agentEvmAddress。
+   * 参数与 registerSession 相同，额外必填 rootId。
+   */
+  async registerRootBoundSession({
+    sessionId, agentId, agentEvmAddress, issuedAt, expiresAt,
+    maxPerTx, maxDaily, whitelist = {}, rootId, signer,
+  } = {}) {
+    const sessionHex = String(sessionId ?? '').replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{64}$/.test(sessionHex)) {
+      return { ok: false, reason: `sessionId must be 32-byte hex, got: ${sessionId}` };
+    }
+    const rootHex = String(rootId ?? '').replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{64}$/.test(rootHex)) {
+      return { ok: false, reason: `rootId must be 32-byte hex, got: ${rootId}` };
+    }
+    if (maxPerTx === undefined || maxPerTx === null || String(maxPerTx).trim() === '') {
+      return { ok: false, reason: 'maxPerTx is required (fail-closed, INV-007)' };
+    }
+    if (maxDaily === undefined || maxDaily === null || String(maxDaily).trim() === '') {
+      return { ok: false, reason: 'maxDaily is required (fail-closed, INV-007)' };
+    }
+    let perTxBig;
+    let dailyBig;
+    try {
+      perTxBig = BigInt(maxPerTx);
+      dailyBig = BigInt(maxDaily);
+      if (perTxBig < 0n || dailyBig < 0n) throw new Error('negative');
+    } catch {
+      return { ok: false, reason: `invalid ceilings: ${maxPerTx}/${maxDaily}` };
+    }
+    if (perTxBig === 0n && dailyBig === 0n) {
+      return { ok: false, reason: 'maxPerTx and maxDaily cannot both be 0 (0 means stop, not unlimited)' };
+    }
+    const MAX_UINT = (1n << 256n) - 1n;
+    if (perTxBig === MAX_UINT || dailyBig === MAX_UINT) {
+      return { ok: false, reason: 'type(uint256).max is not a valid ceiling (INV-007)' };
+    }
+    const w = whitelist || {};
+    const arr = (k) => (w[k] === undefined || w[k] === null ? [] : Array.isArray(w[k]) ? w[k] : [w[k]]);
+    const auditFail = await this._auditBeforeBroadcast('registerRootBoundSession', {
+      eventType: 'session.register',
+      sessionId,
+      agentId,
+      rootId,
+      maxPerTx: String(maxPerTx),
+      maxDaily: String(maxDaily),
+    });
+    if (auditFail) return auditFail;
+    const runner = signer ?? this.contract.runner;
+    try {
+      const tx = await this.contract
+        .connect(runner)
+        .registerRootBoundSession(
+          {
+            sessionId,
+            agentId: String(agentId),
+            agentEvmAddress,
+            issuedAt: BigInt(issuedAt),
+            expiresAt: BigInt(expiresAt),
+            maxPerTx: perTxBig,
+            maxDaily: dailyBig,
+            allowedChains: arr('allowedChains'),
+            allowedAssets: arr('allowedAssets'),
+            allowedContracts: arr('allowedContracts'),
+            allowedMethods: arr('allowedMethods'),
+            allowedRecipients: arr('allowedRecipients'),
+          },
+          rootId,
+        );
+      const receipt = await tx.wait();
+      return { ok: true, txHash: tx.hash, receipt, sessionId, rootId };
+    } catch (err) {
+      return { ok: false, ...decodeFailure(err, this.contract.interface), sessionId, rootId };
+    }
+  }
+
+  /**
+   * P1-2 任务 19：根撤销/轮换/过期级联（permissionless；仅当 registry 判定根
+   * inactive 时可调用），物化标记该根下会话 revoked。
+   */
+  async cascadeRootRevocation({ rootId, signer } = {}) {
+    const rootHex = String(rootId ?? '').replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{64}$/.test(rootHex)) {
+      return { ok: false, reason: `rootId must be 32-byte hex, got: ${rootId}` };
+    }
+    const auditFail = await this._auditBeforeBroadcast('cascadeRootRevocation', {
+      eventType: 'session.revoke',
+      rootId,
+    });
+    if (auditFail) return auditFail;
+    try {
+      const tx = await this.contract
+        .connect(signer ?? this.contract.runner)
+        .cascadeRootRevocation(rootId);
+      const receipt = await tx.wait();
+      return { ok: true, txHash: tx.hash, receipt, rootId };
+    } catch (err) {
+      return { ok: false, ...decodeFailure(err, this.contract.interface), rootId };
     }
   }
 

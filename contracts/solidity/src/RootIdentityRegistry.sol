@@ -16,8 +16,12 @@ pragma solidity ^0.8.24;
  *     留在链下/IPFS/审计日志中。
  *   - 合约不证明 ethAddress 由 PQC 公钥确定派生（当前 ETH 派生依赖 PQC 私钥
  *     哈希）；它记录的是“持有 PQC 根私钥者签名的地址声明”，由链下签名验证。
- *   - SmartAccount 目前仍只校验 session.agentEvmAddress；本注册表不自动强制
- *     session 地址等于 record.ethAddress（后续可作为可选增强接入）。
+ *   - 任务 19 起 SmartAccount 可通过 bindRootRegistry(registry) 绑定本注册表：
+ *     绑定后 legacy registerSession 被禁用，仅 registerRootBoundSession 可注册，
+ *     且要求根记录 active 且 record.ethAddress == session.agentEvmAddress；
+ *     executeFromAgent 每次实时校验根 active（撤销/轮换/过期即时失效），
+ *     cascadeRootRevocation 可权限开放地物化撤销该根下全部会话。
+ *     未调用 bindRootRegistry 的旧部署仍为 legacy/unbound，需迁移重部署。
  */
 contract RootIdentityRegistry {
     struct RootRecord {
